@@ -4,11 +4,13 @@ use std::cmp::Ordering;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+use std::thread;
 
 pub const IMAGE_EXTS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "png", "apng", "gif", "webp", "bmp", "dib", "tif", "tiff",
     "ico", "tga", "dds", "exr", "hdr", "pnm", "pbm", "pgm", "ppm", "pam", "qoi", "ff",
-    "farbfeld", "svg", "svgz", "jxl",
+    "farbfeld", "svg", "svgz", "jxl", "avif",
 ];
 pub const ARCHIVE_EXTS: &[&str] = &["zip", "cbz", "7z", "cb7", "tar", "cbt"];
 
@@ -39,8 +41,17 @@ pub enum Kind {
 #[derive(Clone)]
 pub struct Entry {
     pub name: String,
-    /// zip 내부 인덱스 (이름 인코딩이 깨져도 정확히 찾기 위함)
+    /// zip: 항목 인덱스 (이름 인코딩이 깨져도 정확히 찾기 위함), 7z: 파일 인덱스
     pub index: usize,
+    /// tar: 데이터 시작 위치와 크기 (매번 처음부터 훑지 않고 바로 읽기 위함)
+    pub offset: u64,
+    pub size: u64,
+}
+
+impl Entry {
+    fn named(name: String) -> Self {
+        Entry { name, index: 0, offset: 0, size: 0 }
+    }
 }
 
 #[derive(Clone)]
@@ -81,7 +92,7 @@ impl Source {
             Some(i) => i,
             None => {
                 // 확장자가 목록에 없어도 직접 연 파일은 보여준다
-                entries.insert(0, Entry { name, index: 0 });
+                entries.insert(0, Entry::named(name));
                 0
             }
         };
@@ -123,30 +134,39 @@ fn list_dir(dir: &Path, filter: fn(&str) -> bool) -> io::Result<Vec<Entry>> {
         .filter(|e| e.file_type().map(|t| !t.is_dir()).unwrap_or(false))
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|n| filter(n))
-        .map(|name| Entry { name, index: 0 })
+        .map(Entry::named)
         .collect();
     v.sort_by(|a, b| natural_cmp(&a.name, &b.name));
     Ok(v)
 }
 
 fn list_archive(path: &Path, kind: Kind) -> io::Result<Vec<Entry>> {
-    let mut v = Vec::new();
+    // (항목, 이미 확정된 이름 또는 인코딩 추정이 필요한 raw 바이트)
+    let mut raw: Vec<(Entry, Result<String, Vec<u8>>)> = Vec::new();
     match kind {
         Kind::Zip => {
             let mut z = zip::ZipArchive::new(BufReader::new(File::open(path)?)).map_err(io::Error::other)?;
             for i in 0..z.len() {
                 let Ok(f) = z.by_index_raw(i) else { continue };
-                let Ok(name) = f.name() else { continue };
-                if !f.is_dir() && is_image(&name) {
-                    v.push(Entry { name: name.into_owned(), index: i });
+                if f.is_dir() {
+                    continue;
                 }
+                let bytes = f.name_raw();
+                let name = match (std::str::from_utf8(bytes), f.name()) {
+                    (Ok(s), _) => Ok(s.to_string()),
+                    // UTF-8 플래그 없는 이름을 zip이 CP437로 해석한 경우(1바이트=1글자) → 직접 추정
+                    (Err(_), Ok(n)) if n.chars().count() != bytes.len() => Ok(n.into_owned()),
+                    _ => Err(bytes.to_vec()),
+                };
+                raw.push((Entry { index: i, ..Entry::named(String::new()) }, name));
             }
         }
         Kind::SevenZ => {
+            // 7z 이름은 UTF-16이라 인코딩 문제 없음
             let a = sevenz_rust2::Archive::open(path).map_err(io::Error::other)?;
-            for f in &a.files {
-                if !f.is_directory() && f.has_stream() && is_image(f.name()) {
-                    v.push(Entry { name: f.name().to_string(), index: 0 });
+            for (i, f) in a.files.iter().enumerate() {
+                if !f.is_directory() && f.has_stream() {
+                    raw.push((Entry { index: i, ..Entry::named(String::new()) }, Ok(f.name().to_string())));
                 }
             }
         }
@@ -154,34 +174,101 @@ fn list_archive(path: &Path, kind: Kind) -> io::Result<Vec<Entry>> {
             let mut t = tar::Archive::new(BufReader::new(File::open(path)?));
             for e in t.entries()? {
                 let e = e?;
-                if e.header().entry_type().is_file() {
-                    let name = e.path()?.to_string_lossy().into_owned();
-                    if is_image(&name) {
-                        v.push(Entry { name, index: 0 });
-                    }
+                if !e.header().entry_type().is_file() {
+                    continue;
                 }
+                let bytes = e.path_bytes();
+                let name = std::str::from_utf8(&bytes).map(str::to_string).map_err(|_| bytes.to_vec());
+                let ent = Entry { offset: e.raw_file_position(), size: e.size(), ..Entry::named(String::new()) };
+                raw.push((ent, name));
             }
         }
         Kind::Dir => unreachable!(),
     }
-    v.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+    let enc = guess_encoding(raw.iter().filter_map(|(_, n)| n.as_ref().err()));
+    let mut v: Vec<Entry> = raw
+        .into_iter()
+        .map(|(mut e, n)| {
+            e.name = n.unwrap_or_else(|b| enc.decode_without_bom_handling(&b).0.into_owned());
+            e
+        })
+        .filter(|e| is_image(&e.name))
+        .collect();
+    v.sort_by(|a, b| path_cmp(&a.name, &b.name));
     Ok(v)
+}
+
+/// UTF-8이 아닌 이름들을 모아 한 번에 인코딩 추정 (CP949, Shift_JIS, GBK 등)
+fn guess_encoding<'a>(names: impl Iterator<Item = &'a Vec<u8>>) -> &'static encoding_rs::Encoding {
+    let mut det = chardetng::EncodingDetector::new();
+    let mut any = false;
+    for n in names {
+        det.feed(n, false);
+        det.feed(b"\n", false);
+        any = true;
+    }
+    if !any {
+        return encoding_rs::UTF_8;
+    }
+    det.feed(b"", true);
+    det.guess(None, false)
+}
+
+/// 압축파일 내부 경로 정렬: 폴더 단위로 자연 정렬, 같은 단계에서는 파일이 하위 폴더보다 먼저
+pub fn path_cmp(a: &str, b: &str) -> Ordering {
+    let mut x = a.split(['/', '\\']).filter(|s| !s.is_empty()).peekable();
+    let mut y = b.split(['/', '\\']).filter(|s| !s.is_empty()).peekable();
+    loop {
+        match (x.next(), y.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
+            (Some(p), Some(q)) => {
+                let (pf, qf) = (x.peek().is_none(), y.peek().is_none());
+                if pf != qf {
+                    return if pf { Ordering::Less } else { Ordering::Greater };
+                }
+                let o = natural_cmp(p, q);
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+        }
+    }
 }
 
 /// 로더 스레드에서 사용하는 리더. 압축파일 핸들을 열어둔 채 재사용한다.
 pub struct Reader {
     src: Source,
+    file: Option<File>,
     zip: Option<zip::ZipArchive<BufReader<File>>>,
-    sz: Option<sevenz_rust2::ArchiveReader<File>>,
+    sz: Option<Arc<sevenz_rust2::Archive>>,
+    sz_cursor: Option<SzCursor>,
+    /// 7z 파일 인덱스 → 정렬된 목록에서의 위치
+    sz_pos: std::collections::HashMap<usize, usize>,
+    /// 커서가 지나가며 버릴 뻔한 "곧 볼 장"들 (정렬 위치 → 압축 해제된 바이트)
+    sz_cache: std::collections::HashMap<usize, Vec<u8>>,
 }
+
+/// 7z 앞쪽 보관: 정렬 순서로 다음 몇 장까지, 최대 몇 바이트까지
+const SZ_AHEAD: usize = 24;
+const SZ_CACHE_MAX: usize = 32 << 20;
 
 impl Reader {
     pub fn new(src: Source) -> Self {
-        Reader { src, zip: None, sz: None }
+        Reader {
+            src,
+            file: None,
+            zip: None,
+            sz: None,
+            sz_cursor: None,
+            sz_pos: Default::default(),
+            sz_cache: Default::default(),
+        }
     }
 
     pub fn read(&mut self, idx: usize) -> io::Result<Vec<u8>> {
-        let e = self.src.entries.get(idx).ok_or_else(|| io::Error::other("index out of range"))?;
+        let e = self.src.entries.get(idx).ok_or_else(|| io::Error::other("index out of range"))?.clone();
         match self.src.kind {
             Kind::Dir => fs::read(self.src.path.join(&e.name)),
             Kind::Zip => {
@@ -195,27 +282,104 @@ impl Reader {
                 f.read_to_end(&mut buf)?;
                 Ok(buf)
             }
-            Kind::SevenZ => {
-                if self.sz.is_none() {
-                    let r = sevenz_rust2::ArchiveReader::open(&self.src.path, sevenz_rust2::Password::empty())
-                        .map_err(io::Error::other)?;
-                    self.sz = Some(r);
-                }
-                self.sz.as_mut().unwrap().read_file(&e.name).map_err(io::Error::other)
-            }
+            Kind::SevenZ => self.read_7z(idx, &e),
             Kind::Tar => {
-                let mut t = tar::Archive::new(BufReader::new(File::open(&self.src.path)?));
-                for ent in t.entries()? {
-                    let mut ent = ent?;
-                    if ent.path()?.to_string_lossy() == e.name {
-                        let mut buf = Vec::with_capacity(ent.size().min(512 << 20) as usize);
-                        ent.read_to_end(&mut buf)?;
-                        return Ok(buf);
-                    }
+                use std::io::{Seek, SeekFrom};
+                if self.file.is_none() {
+                    self.file = Some(File::open(&self.src.path)?);
                 }
-                Err(io::Error::new(io::ErrorKind::NotFound, "entry not found"))
+                let f = self.file.as_mut().unwrap();
+                f.seek(SeekFrom::Start(e.offset))?;
+                let mut buf = vec![0u8; e.size as usize];
+                f.read_exact(&mut buf)?;
+                Ok(buf)
             }
         }
+    }
+
+    /// 7z: 블록(솔리드 묶음) 단위로 이어서 푸는 커서를 유지한다.
+    /// 순서대로 넘기면 앞부분을 다시 풀지 않아서 솔리드 압축도 빠르다.
+    /// 압축파일 안 저장 순서가 정렬 순서와 다르면(역순 등), 지나가는 항목 중
+    /// 곧 볼 장만 제한된 크기로 보관해서 블록을 처음부터 다시 푸는 횟수를 줄인다.
+    fn read_7z(&mut self, idx: usize, e: &Entry) -> io::Result<Vec<u8>> {
+        if self.sz.is_none() {
+            let a = sevenz_rust2::Archive::open(&self.src.path).map_err(io::Error::other)?;
+            self.sz = Some(Arc::new(a));
+            self.sz_pos = self.src.entries.iter().enumerate().map(|(p, e)| (e.index, p)).collect();
+        }
+        self.sz_cache.retain(|&p, _| p + 2 >= idx && p <= idx + SZ_AHEAD);
+        if let Some(d) = self.sz_cache.remove(&idx) {
+            return Ok(d);
+        }
+        let archive = self.sz.clone().unwrap();
+        let Some(block) = archive.stream_map.file_block_index.get(e.index).copied().flatten() else {
+            return Ok(Vec::new());
+        };
+        for fresh in [false, true] {
+            let reuse = !fresh && self.sz_cursor.as_ref().is_some_and(|c| c.block == block && c.last < e.index);
+            if !reuse {
+                self.sz_cursor = Some(SzCursor::start(self.src.path.clone(), archive.clone(), block));
+            }
+            let c = self.sz_cursor.as_mut().unwrap();
+            while let Ok((fi, data)) = c.rx.recv() {
+                c.last = fi;
+                if fi == e.index {
+                    return data;
+                }
+                if let (Ok(d), Some(&p)) = (data, self.sz_pos.get(&fi)) {
+                    let used: usize = self.sz_cache.values().map(Vec::len).sum();
+                    if p > idx && p <= idx + SZ_AHEAD && used + d.len() <= SZ_CACHE_MAX {
+                        self.sz_cache.insert(p, d);
+                    }
+                }
+                if fi > e.index {
+                    break;
+                }
+            }
+            self.sz_cursor = None;
+        }
+        Err(io::Error::new(io::ErrorKind::NotFound, "entry not found"))
+    }
+}
+
+struct SzCursor {
+    block: usize,
+    last: usize,
+    rx: mpsc::Receiver<(usize, io::Result<Vec<u8>>)>,
+}
+
+impl SzCursor {
+    fn start(path: PathBuf, archive: Arc<sevenz_rust2::Archive>, block: usize) -> Self {
+        // 크기 0 채널: 요청한 만큼만 풀고 대기 (미리 풀어둔 1개 외엔 메모리 안 씀)
+        let (tx, rx) = mpsc::sync_channel(0);
+        let first = archive.stream_map.block_first_file_index[block];
+        thread::spawn(move || {
+            let mut f = match File::open(&path) {
+                Ok(f) => BufReader::new(f),
+                Err(e) => {
+                    let _ = tx.send((first, Err(e)));
+                    return;
+                }
+            };
+            let pw = sevenz_rust2::Password::empty();
+            let dec = sevenz_rust2::BlockDecoder::new(1, block, &archive, &pw, &mut f);
+            let mut fi = first;
+            let res = dec.for_each_entries(&mut |entry, r| {
+                let i = fi;
+                fi += 1;
+                if !entry.has_stream() || !is_image(entry.name()) {
+                    return Ok(true);
+                }
+                let mut buf = Vec::with_capacity(entry.size.min(512 << 20) as usize);
+                let res = r.read_to_end(&mut buf).map(|_| buf);
+                // 받는 쪽이 사라졌으면(다른 블록으로 이동) 중단
+                Ok(tx.send((i, res)).is_ok())
+            });
+            if let Err(e) = res {
+                let _ = tx.send((fi.saturating_sub(1), Err(io::Error::other(e))));
+            }
+        });
+        SzCursor { block, last: first.wrapping_sub(1), rx }
     }
 }
 
@@ -255,5 +419,24 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
                 y.next();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn natural_order() {
+        let mut v = vec!["10.jpg", "2.jpg", "1.jpg", "B.jpg", "a.jpg", "002.jpg"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, ["1.jpg", "002.jpg", "2.jpg", "10.jpg", "a.jpg", "B.jpg"]);
+    }
+
+    #[test]
+    fn path_order() {
+        let mut v = vec!["ch10/1.jpg", "ch2/1.jpg", "cover.jpg", "ch1/2.jpg", "ch1/10.jpg", "ch1 extra/1.jpg"];
+        v.sort_by(|a, b| path_cmp(a, b));
+        assert_eq!(v, ["cover.jpg", "ch1/2.jpg", "ch1/10.jpg", "ch1 extra/1.jpg", "ch2/1.jpg", "ch10/1.jpg"]);
     }
 }

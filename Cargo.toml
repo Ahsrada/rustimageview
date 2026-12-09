@@ -1,6 +1,6 @@
 [package]
 name = "lustimgview"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
@@ -15,6 +15,15 @@ tar = { version = "0.4", default-features = false }
 resvg = { version = "0.51", default-features = false }
 jxl-oxide = "0.12"
 bytemuck = "1"
+rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
+avif-parse = "2"
+chardetng = "0.1"
+encoding_rs = "0.8"
+
+# Wayland 드래그앤드롭용 (winit이 이미 쓰는 크레이트와 같은 버전, 추가 시스템 의존성 없음)
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
 
 [profile.release]
 opt-level = 3

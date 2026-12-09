@@ -1,6 +1,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod avif;
 mod decode;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod dnd;
 mod font;
 mod source;
 
@@ -8,8 +11,9 @@ use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use fast_image_resize as fir;
 use winit::application::ApplicationHandler;
@@ -29,6 +33,9 @@ type Loaded = Arc<Result<Decoded, String>>;
 
 enum UserEvent {
     Loaded { generation: u64, idx: usize, img: Loaded },
+    /// Wayland 드래그앤드롭으로 받은 파일들
+    #[allow(dead_code)]
+    Dropped(Vec<PathBuf>),
 }
 
 // ───────────────────────── 백그라운드 로더 ─────────────────────────
@@ -71,7 +78,7 @@ impl Loader {
                 let res = reader
                     .read(idx)
                     .map_err(|e| e.to_string())
-                    .and_then(|d| decode::decode(&d, &names[idx]));
+                    .and_then(|d| decode::decode(d, &names[idx]));
                 sh.0.lock().unwrap().inflight = None;
                 if proxy.send_event(UserEvent::Loaded { generation, idx, img: Arc::new(res) }).is_err() {
                     return;
@@ -101,6 +108,92 @@ impl Drop for Loader {
     }
 }
 
+// ───────────────────────── 애니메이션 재생 ─────────────────────────
+
+/// 현재 이미지의 애니메이션 재생기. 전용 스레드가 프레임을 한 장씩 디코딩하고
+/// 크기 1 채널로 넘긴다 → 메모리에는 표시 중 1장 + 대기 1장 + 디코딩 중 1장뿐.
+struct Player {
+    idx: usize,
+    rx: mpsc::Receiver<(usize, Vec<u32>, Duration)>,
+    frame: Option<Vec<u32>>,
+    frame_no: usize,
+    total: Option<usize>,
+    deadline: Instant,
+    paused: bool,
+    serial: u64,
+}
+
+impl Player {
+    fn start(idx: usize, a: &decode::Anim) -> Self {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (fmt, data) = (a.format, a.data.clone());
+        thread::spawn(move || {
+            let mut skip_first = true; // 첫 프레임은 이미 Decoded.px로 표시 중
+            loop {
+                let Ok(frames) = decode::frames(fmt, data.clone()) else { return };
+                let mut n = 0;
+                for (i, f) in frames.enumerate() {
+                    let Ok(f) = f else { break };
+                    n += 1;
+                    if skip_first {
+                        skip_first = false;
+                        continue;
+                    }
+                    let delay = decode::frame_delay(&f);
+                    let px = decode::rgba_to_px(f.into_buffer().as_raw());
+                    // 받는 쪽(Player)이 사라지면 종료
+                    if tx.send((i, px, delay)).is_err() {
+                        return;
+                    }
+                }
+                if n < 2 {
+                    return;
+                }
+            }
+        });
+        Player {
+            idx,
+            rx,
+            frame: None,
+            frame_no: 0,
+            total: None,
+            deadline: Instant::now() + a.first_delay,
+            paused: false,
+            serial: 0,
+        }
+    }
+
+    /// 시간이 됐으면 다음 프레임으로. 화면 갱신이 필요하면 true
+    fn tick(&mut self, now: Instant) -> bool {
+        if self.paused || now < self.deadline {
+            return false;
+        }
+        match self.rx.try_recv() {
+            Ok((i, px, delay)) => {
+                if i == 0 && self.total.is_none() {
+                    self.total = Some(self.frame_no + 1);
+                }
+                self.frame_no = i;
+                self.frame = Some(px);
+                self.serial += 1;
+                // 밀리지 않았으면 원래 일정 유지, 많이 밀렸으면 지금부터
+                let next = self.deadline + delay;
+                self.deadline = if next < now { now + delay } else { next };
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                // 디코딩이 프레임 간격보다 느림 → 잠시 후 다시 확인
+                self.deadline = now + Duration::from_millis(5);
+                false
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.paused = true;
+                false
+            }
+        }
+    }
+}
+
 // ───────────────────────── 뷰어 ─────────────────────────
 
 #[derive(Clone, Copy, PartialEq)]
@@ -115,6 +208,34 @@ enum Place {
     Top,
     Bottom,
 }
+
+/// 부드러운 확대/축소: 기준점 `a`(화면 좌표)에 있는 이미지 위치 `p`를 고정한 채
+/// 배율을 s0 → s1로 감속 보간한다.
+struct ZoomAnim {
+    s0: f64,
+    s1: f64,
+    start: Instant,
+    p: (f64, f64),
+    a: (f64, f64),
+    end_mode: Zoom,
+}
+
+const ZOOM_DUR: Duration = Duration::from_millis(110);
+const SCROLL_DUR: Duration = Duration::from_millis(110);
+
+/// 부드러운 세로 스크롤 (oy: from → to)
+struct ScrollAnim {
+    from: f64,
+    to: f64,
+    start: Instant,
+}
+
+/// ease-out quart: 초반에 빠르게 확 움직이고 부드럽게 멈춤
+fn ease(t: f64) -> f64 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(4)
+}
+/// 전환 중 프레임 간격 상한 (~120fps)
+const FRAME_MIN: Duration = Duration::from_millis(8);
 
 #[derive(Clone, Copy)]
 struct Geo {
@@ -135,11 +256,12 @@ struct App {
     loader: Option<Loader>,
     cache: HashMap<usize, Loaded>,
     shown: Option<(usize, Loaded)>,
+    anim: Option<Player>,
     zoom: Zoom,
     ox: f64,
     oy: f64,
     place: Option<Place>,
-    scaled: Option<((u64, usize, u32, u32), Vec<u32>)>,
+    scaled: Option<((u64, usize, u32, u32, u64), Vec<u32>)>,
     resizer: fir::Resizer,
     info: bool,
     help: bool,
@@ -149,6 +271,11 @@ struct App {
     mods: ModifiersState,
     wheel_acc: f64,
     last_geo: Option<Geo>,
+    zoom_anim: Option<ZoomAnim>,
+    scroll_anim: Option<ScrollAnim>,
+    last_frame: Instant,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    dnd: Option<dnd::Dnd>,
     status: Option<String>,
 }
 
@@ -164,6 +291,7 @@ impl App {
             loader: None,
             cache: HashMap::new(),
             shown: None,
+            anim: None,
             zoom: Zoom::Fit,
             ox: 0.0,
             oy: 0.0,
@@ -178,6 +306,11 @@ impl App {
             mods: ModifiersState::empty(),
             wheel_acc: 0.0,
             last_geo: None,
+            zoom_anim: None,
+            scroll_anim: None,
+            last_frame: Instant::now(),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            dnd: None,
             status: None,
         };
         app.open(path);
@@ -193,6 +326,7 @@ impl App {
                 self.src = src;
                 self.cache.clear();
                 self.shown = None;
+                self.anim = None;
                 self.scaled = None;
                 self.cur = start;
                 self.place = Some(Place::Top);
@@ -231,6 +365,8 @@ impl App {
         if idx == self.cur {
             return;
         }
+        self.finish_zoom();
+        self.scroll_anim = None;
         self.cur = idx;
         self.place = Some(place);
         self.wheel_acc = 0.0;
@@ -259,17 +395,8 @@ impl App {
         self.shown.as_ref().and_then(|(_, r)| r.as_ref().as_ref().ok())
     }
 
-    fn scale_for(&self, iw: u32, ih: u32, ww: u32, wh: u32) -> f64 {
-        let (fx, fy) = (ww as f64 / iw as f64, wh as f64 / ih as f64);
-        match self.zoom {
-            Zoom::Fit => fx.min(fy),
-            Zoom::FitWidth => fx,
-            Zoom::Manual(s) => s,
-        }
-    }
-
     fn geometry(&mut self, iw: u32, ih: u32, ww: u32, wh: u32) -> Geo {
-        let s = self.scale_for(iw, ih, ww, wh);
+        let s = scale_for_mode(self.zoom, iw, ih, ww, wh);
         let sw = ((iw as f64 * s).round() as u32).max(1);
         let sh = ((ih as f64 * s).round() as u32).max(1);
         self.ox = if sw <= ww { 0.0 } else { self.ox.clamp(0.0, (sw - ww) as f64) };
@@ -286,52 +413,111 @@ impl App {
 
     fn zoom_by(&mut self, f: f64, anchor: Option<(f64, f64)>) {
         let Some(g) = self.last_geo else { return };
-        let (ax, ay) = anchor.unwrap_or((g.ww as f64 / 2.0, g.wh as f64 / 2.0));
-        let (vx, vy) = self.view_origin(&g);
-        let (ix, iy) = ((vx + ax) / g.s, (vy + ay) / g.s);
-        let ns = (g.s * f).clamp(0.02, 32.0);
-        self.zoom = Zoom::Manual(ns);
-        self.ox = ix * ns - ax;
-        self.oy = iy * ns - ay;
-        self.redraw();
+        // 전환 중에 또 누르면 목표 배율에 누적
+        let base = self.zoom_anim.as_ref().map(|z| z.s1).unwrap_or(g.s);
+        let s1 = (base * f).clamp(0.02, 32.0);
+        self.animate_zoom(Zoom::Manual(s1), s1, anchor);
     }
 
     fn set_zoom(&mut self, z: Zoom) {
-        self.zoom = z;
+        match (self.last_geo, self.current().map(|d| (d.w, d.h))) {
+            (Some(g), Some((iw, ih))) => self.animate_zoom(z, scale_for_mode(z, iw, ih, g.ww, g.wh), None),
+            _ => {
+                self.zoom = z;
+                self.redraw();
+            }
+        }
+    }
+
+    fn animate_zoom(&mut self, end_mode: Zoom, s1: f64, anchor: Option<(f64, f64)>) {
+        let Some(g) = self.last_geo else { return };
+        self.scroll_anim = None;
+        let a = anchor.unwrap_or((g.ww as f64 / 2.0, g.wh as f64 / 2.0));
+        let (vx, vy) = self.view_origin(&g);
+        let p = ((vx + a.0) / g.s, (vy + a.1) / g.s);
+        if (s1 - g.s).abs() < 1e-9 {
+            self.zoom_anim = None;
+            self.zoom = end_mode;
+        } else {
+            // 한 프레임만큼 앞당겨 시작 → 키를 누른 직후 첫 프레임부터 바로 움직임
+            let start = Instant::now() - FRAME_MIN;
+            self.zoom_anim = Some(ZoomAnim { s0: g.s, s1, start, p, a, end_mode });
+        }
         self.redraw();
     }
 
-    /// 세로 스크롤. 움직였으면 true
-    fn scroll(&mut self, dy: f64) -> bool {
+    /// 전환을 진행 (draw 직전 호출). 끝나면 최종 모드로 고정.
+    fn step_zoom(&mut self, now: Instant) {
+        let Some(z) = &self.zoom_anim else { return };
+        let t = (now.duration_since(z.start).as_secs_f64() / ZOOM_DUR.as_secs_f64()).min(1.0);
+        let e = ease(t);
+        let s = z.s0 * (z.s1 / z.s0).powf(e); // 배율은 로그 공간에서 보간해야 속도가 일정해 보임
+        self.ox = z.p.0 * s - z.a.0;
+        self.oy = z.p.1 * s - z.a.1;
+        if t >= 1.0 {
+            self.zoom = z.end_mode;
+            self.zoom_anim = None;
+        } else {
+            self.zoom = Zoom::Manual(s);
+        }
+    }
+
+    /// 전환을 즉시 끝냄 (장 이동, 드래그 시작 등)
+    fn finish_zoom(&mut self) {
+        if let Some(z) = &self.zoom_anim {
+            let start = z.start;
+            self.step_zoom(start + ZOOM_DUR);
+        }
+    }
+
+    /// 세로 스크롤. 움직였으면 true. smooth면 짧게 애니메이션 (연속 입력은 목표에 누적)
+    fn scroll(&mut self, dy: f64, smooth: bool) -> bool {
         let Some(g) = self.last_geo else { return false };
         if g.sh <= g.wh {
             return false;
         }
         let max = (g.sh - g.wh) as f64;
-        let ny = (self.oy + dy).clamp(0.0, max);
-        let moved = (ny - self.oy).abs() > 0.5;
-        self.oy = ny;
-        if moved {
-            self.redraw();
+        let cur = self.scroll_anim.as_ref().map_or(self.oy, |a| a.to);
+        let to = (cur + dy).clamp(0.0, max);
+        if (to - cur).abs() < 0.5 {
+            return false;
         }
-        moved
+        if smooth {
+            self.finish_zoom();
+            let start = Instant::now() - FRAME_MIN; // 첫 프레임부터 바로 움직임
+            self.scroll_anim = Some(ScrollAnim { from: self.oy, to, start });
+        } else {
+            self.scroll_anim = None;
+            self.oy = to;
+        }
+        self.redraw();
+        true
+    }
+
+    fn step_scroll(&mut self, now: Instant) {
+        let Some(a) = &self.scroll_anim else { return };
+        let t = now.duration_since(a.start).as_secs_f64() / SCROLL_DUR.as_secs_f64();
+        self.oy = a.from + (a.to - a.from) * ease(t);
+        if t >= 1.0 {
+            self.scroll_anim = None;
+        }
     }
 
     fn page(&mut self, forward: bool) {
         let wh = self.last_geo.map(|g| g.wh as f64).unwrap_or(0.0);
         if forward {
-            if !self.scroll(wh * 0.9) {
+            if !self.scroll(wh * 0.9, true) {
                 self.go(self.cur as isize + 1, Place::Top);
             }
-        } else if !self.scroll(-wh * 0.9) {
+        } else if !self.scroll(-wh * 0.9, true) {
             self.go(self.cur as isize - 1, Place::Bottom);
         }
     }
 
-    fn wheel(&mut self, dy_px: f64) {
+    fn wheel(&mut self, dy_px: f64, smooth: bool) {
         // dy_px > 0: 아래로
         let wh = self.last_geo.map(|g| g.wh as f64).unwrap_or(0.0);
-        if self.scroll(dy_px) {
+        if self.scroll(dy_px, smooth) {
             self.wheel_acc = 0.0;
             return;
         }
@@ -359,11 +545,11 @@ impl App {
             Key::Named(NamedKey::Backspace) => self.step(-1),
             Key::Named(NamedKey::ArrowDown) | Key::Character("j") => {
                 let wh = self.last_geo.map(|g| g.wh as f64).unwrap_or(0.0);
-                self.scroll(wh * 0.15);
+                self.scroll(wh * 0.15, true);
             }
             Key::Named(NamedKey::ArrowUp) | Key::Character("k") => {
                 let wh = self.last_geo.map(|g| g.wh as f64).unwrap_or(0.0);
-                self.scroll(-wh * 0.15);
+                self.scroll(-wh * 0.15, true);
             }
             Key::Named(NamedKey::Space) => self.page(!shift),
             Key::Named(NamedKey::PageDown) => self.page(true),
@@ -383,6 +569,13 @@ impl App {
             Key::Character("?") | Key::Named(NamedKey::F1) => {
                 self.help = !self.help;
                 self.redraw();
+            }
+            Key::Character(".") => {
+                if let Some(p) = &mut self.anim {
+                    p.paused = !p.paused;
+                    p.deadline = Instant::now();
+                    self.redraw();
+                }
             }
             Key::Character("]") => self.sibling(1),
             Key::Character("[") => self.sibling(-1),
@@ -413,9 +606,10 @@ impl App {
         let (ww, wh) = (size.width, size.height);
 
         // 현재 인덱스가 로드됐으면 표시 이미지 교체
-        if let Some(img) = self.cache.get(&self.cur) {
+        if let Some(img) = self.cache.get(&self.cur).cloned() {
             if self.shown.as_ref().map(|(i, _)| *i) != Some(self.cur) {
-                self.shown = Some((self.cur, img.clone()));
+                self.anim = img.as_ref().as_ref().ok().and_then(|d| d.anim.as_ref()).map(|a| Player::start(self.cur, a));
+                self.shown = Some((self.cur, img));
                 if let Some(p) = self.place.take() {
                     self.ox = 0.0;
                     self.oy = match p {
@@ -426,6 +620,12 @@ impl App {
             }
         }
 
+        let now = Instant::now();
+        self.step_zoom(now);
+        self.step_scroll(now);
+        self.last_frame = now;
+        // 확대/축소 전환 중에는 빠른 nearest 샘플링, 끝나면 고품질
+        let fast = self.zoom_anim.is_some();
         let mut frame = std::mem::take(&mut self.scaled);
         let geo = self.current().map(|d| (d.w, d.h)).map(|(iw, ih)| self.geometry(iw, ih, ww, wh));
         self.last_geo = geo;
@@ -440,6 +640,14 @@ impl App {
         let generation = self.generation;
         if let (Some(g), Some((idx, img))) = (geo, self.shown.as_ref()) {
             if let Ok(d) = img.as_ref() {
+                // 애니메이션이면 현재 프레임, 아니면 첫(유일한) 프레임
+                let (px, serial): (&[u32], u64) = match &self.anim {
+                    Some(p) if p.idx == *idx => match p.frame.as_deref() {
+                        Some(f) if f.len() == d.px.len() => (f, p.serial),
+                        _ => (&d.px, 0),
+                    },
+                    _ => (&d.px, 0),
+                };
                 let (vx, vy) = {
                     let x = if g.sw <= ww { -(((ww - g.sw) / 2) as i64) } else { self.ox as i64 };
                     let y = if g.sh <= wh { -(((wh - g.sh) / 2) as i64) } else { self.oy as i64 };
@@ -456,13 +664,13 @@ impl App {
 
                 let direct = g.sw == d.w && g.sh == d.h;
                 let cacheable = (g.sw as u64) * (g.sh as u64) <= SCALE_CACHE_MAX_PX;
-                if direct || cacheable {
+                if direct || (cacheable && !fast) {
                     let src: &[u32] = if direct {
-                        &d.px
+                        px
                     } else {
-                        let key = (generation, *idx, g.sw, g.sh);
+                        let key = (generation, *idx, g.sw, g.sh, serial);
                         if frame.as_ref().map(|(k, _)| *k) != Some(key) {
-                            frame = Some((key, resize(&mut self.resizer, d, g.sw, g.sh)));
+                            frame = Some((key, resize(&mut self.resizer, px, d.w, d.h, g.sw, g.sh)));
                         }
                         &frame.as_ref().unwrap().1
                     };
@@ -479,7 +687,7 @@ impl App {
                         .collect();
                     for y in 0..ch {
                         let sy = (((sy0 + y) as f64 + 0.5) / g.s).min(d.h as f64 - 1.0) as usize;
-                        let row = &d.px[sy * d.w as usize..];
+                        let row = &px[sy * d.w as usize..];
                         let t = (dy0 + y) * ww + dx0;
                         for (o, &sx) in buf[t..t + cw].iter_mut().zip(&xmap) {
                             *o = row[sx];
@@ -529,8 +737,17 @@ impl App {
                 Zoom::Manual(_) => "manual",
             };
             let pct = geo.map(|g| format!("{:.0}%", g.s * 100.0)).unwrap_or_default();
+            let anim = match &self.anim {
+                Some(p) if !loading && p.idx == self.cur => format!(
+                    "  ·  frame {}/{}{}",
+                    p.frame_no + 1,
+                    p.total.map(|t| t.to_string()).unwrap_or_else(|| "?".into()),
+                    if p.paused { " (paused)" } else { "" }
+                ),
+                _ => String::new(),
+            };
             lines.push(format!(
-                "{} / {}  ·  {pct} ({zoom}){}",
+                "{} / {}  ·  {pct} ({zoom}){anim}{}",
                 self.cur + 1,
                 n,
                 if loading { "  ·  loading…" } else { "" }
@@ -549,6 +766,16 @@ impl App {
     }
 }
 
+fn scale_for_mode(zoom: Zoom, iw: u32, ih: u32, ww: u32, wh: u32) -> f64 {
+    let (fx, fy) = (ww as f64 / iw as f64, wh as f64 / ih as f64);
+    match zoom {
+        // 창보다 큰 그림만 줄임 (작은 그림은 원본 크기로 가운데)
+        Zoom::Fit => fx.min(fy).min(1.0),
+        Zoom::FitWidth => fx,
+        Zoom::Manual(s) => s,
+    }
+}
+
 const HELP: &[&str] = &[
     "→ / l / n        next   (Shift: +10)",
     "← / h / p / BS   previous",
@@ -557,9 +784,10 @@ const HELP: &[&str] = &[
     "↑ ↓ / j k        scroll",
     "Home End / g G   first / last",
     "+ / -            zoom (Ctrl+wheel)",
-    "0 / w / 1        fit / fit width / 100%",
+    "0 / w / 1        fit (no upscale) / fit width / 100%",
     "[ / ]            previous / next archive",
     "f / Enter / F11  fullscreen",
+    ".                play / pause animation",
     "i                info overlay",
     "q / Esc          quit",
 ];
@@ -586,12 +814,12 @@ fn draw_box(text: &mut font::Text, buf: &mut [u32], ww: usize, wh: usize, lines:
     }
 }
 
-fn resize(resizer: &mut fir::Resizer, d: &Decoded, sw: u32, sh: u32) -> Vec<u32> {
+fn resize(resizer: &mut fir::Resizer, px: &[u32], w: u32, h: u32, sw: u32, sh: u32) -> Vec<u32> {
     let mut out = vec![0u32; sw as usize * sh as usize];
-    let src = fir::images::ImageRef::new(d.w, d.h, bytemuck::cast_slice(&d.px), fir::PixelType::U8x4).unwrap();
+    let src = fir::images::ImageRef::new(w, h, bytemuck::cast_slice(px), fir::PixelType::U8x4).unwrap();
     let mut dst =
         fir::images::Image::from_slice_u8(sw, sh, bytemuck::cast_slice_mut(&mut out), fir::PixelType::U8x4).unwrap();
-    let alg = if sw < d.w {
+    let alg = if sw < w {
         fir::ResizeAlg::Convolution(fir::FilterType::CatmullRom)
     } else {
         fir::ResizeAlg::Convolution(fir::FilterType::Bilinear)
@@ -628,13 +856,57 @@ impl ApplicationHandler<UserEvent> for App {
         let win = Rc::new(el.create_window(attrs).expect("window"));
         let ctx = softbuffer::Context::new(win.clone()).expect("softbuffer context");
         self.surface = Some(softbuffer::Surface::new(&ctx, win.clone()).expect("softbuffer surface"));
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            self.dnd = dnd::Dnd::new(&*win, self.proxy.clone());
+        }
         self.window = Some(win);
         self.update_title();
         self.redraw();
     }
 
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(d) = &mut self.dnd {
+            d.dispatch();
+        }
+        let now = Instant::now();
+        let mut wake: Option<Instant> = None;
+        let mut redraw = false;
+        if let Some(p) = &mut self.anim {
+            redraw |= p.tick(now);
+            if !p.paused {
+                wake = Some(p.deadline);
+            }
+        }
+        if self.zoom_anim.is_some() || self.scroll_anim.is_some() {
+            let next = self.last_frame + FRAME_MIN;
+            if now >= next {
+                redraw = true;
+            } else {
+                wake = Some(wake.map_or(next, |w| w.min(next)));
+            }
+        }
+        el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+        if redraw {
+            self.redraw();
+        }
+    }
+
     fn user_event(&mut self, _el: &ActiveEventLoop, ev: UserEvent) {
-        let UserEvent::Loaded { generation, idx, img } = ev;
+        let (generation, idx, img) = match ev {
+            UserEvent::Loaded { generation, idx, img } => (generation, idx, img),
+            UserEvent::Dropped(paths) => {
+                #[cfg(all(unix, not(target_os = "macos")))]
+                if let Some(d) = &mut self.dnd {
+                    d.finish();
+                }
+                if let Some(p) = paths.into_iter().next() {
+                    self.open(p);
+                }
+                return;
+            }
+        };
         if generation != self.generation {
             return;
         }
@@ -656,17 +928,26 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::DroppedFile(p) => self.open(p),
             WindowEvent::MouseWheel { delta, .. } => {
                 let wh = self.last_geo.map(|g| g.wh as f64).unwrap_or(800.0);
-                let dy = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => -(y as f64) * wh * 0.15,
-                    MouseScrollDelta::PixelDelta(PhysicalPosition { y, .. }) => -y,
-                };
                 if self.mods.control_key() {
-                    self.zoom_by(if dy < 0.0 { 1.25 } else { 0.8 }, Some(self.cursor));
+                    // 휠 한 칸 = 1.25배, 터치패드는 이동량에 비례
+                    let f = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => 1.25f64.powf(y as f64),
+                        MouseScrollDelta::PixelDelta(PhysicalPosition { y, .. }) => (y * 0.004).exp(),
+                    };
+                    self.zoom_by(f, Some(self.cursor));
                 } else {
-                    self.wheel(dy);
+                    // 마우스 휠은 부드럽게, 터치패드는 이미 연속 입력이라 즉시
+                    match delta {
+                        MouseScrollDelta::LineDelta(_, y) => self.wheel(-(y as f64) * wh * 0.15, true),
+                        MouseScrollDelta::PixelDelta(PhysicalPosition { y, .. }) => self.wheel(-y, false),
+                    }
                 }
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                if state == ElementState::Pressed {
+                    self.finish_zoom();
+                    self.scroll_anim = None;
+                }
                 self.drag = (state == ElementState::Pressed).then_some(self.cursor);
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -690,4 +971,37 @@ fn main() {
     el.set_control_flow(ControlFlow::Wait);
     let mut app = App::new(el.create_proxy(), path);
     el.run_app(&mut app).expect("run");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    /// 수동 점검용: PROBE=<경로> cargo test --release probe -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn probe() {
+        let p = std::env::var("PROBE").expect("PROBE env");
+        let (src, _) = crate::source::Source::open(p.as_ref()).unwrap();
+        let mut r = crate::source::Reader::new(src.clone());
+        let t0 = Instant::now();
+        for (i, e) in src.entries.iter().enumerate() {
+            let t = Instant::now();
+            let res = r.read(i).map_err(|e| e.to_string()).and_then(|d| crate::decode::decode(d, &e.name));
+            match res {
+                Ok(d) => println!(
+                    "{:<24} {}x{} {:<5} {:>8}B anim={} {:?}",
+                    e.name,
+                    d.w,
+                    d.h,
+                    d.format,
+                    d.bytes,
+                    d.anim.is_some(),
+                    t.elapsed()
+                ),
+                Err(err) => println!("{:<24} ERR {err}", e.name),
+            }
+        }
+        println!("total {:?}", t0.elapsed());
+    }
 }

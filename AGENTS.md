@@ -25,7 +25,9 @@ lustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 |---|---|
 | `src/main.rs` | 창/이벤트 루프, 백그라운드 로더, 렌더링, 키 입력, 오버레이 |
 | `src/source.rs` | 폴더/압축파일 목록 작성, 자연 정렬, 항목 읽기(`Reader`) |
-| `src/decode.rs` | 바이트 → 화면 픽셀(`u32` 0x00RRGGBB) 디코딩 |
+| `src/decode.rs` | 바이트 → 화면 픽셀(`u32` 0x00RRGGBB) 디코딩, 애니메이션 판별/프레임 순회 |
+| `src/dnd.rs` | Wayland 드래그앤드롭 (winit 0.30이 Wayland DnD 미지원 → winit의 wl_display를 공유해 별도 큐로 wl_data_device 처리). 다른 OS는 winit `DroppedFile` |
+| `src/avif.rs` | AVIF: avif-parse(컨테이너) + rav1d(AV1, asm 없이 순수 Rust) + YUV→RGB |
 | `src/font.rs` | 오버레이 글자 렌더링 (ab_glyph, 시스템 폰트 지연 로드) |
 
 ## 속도와 메모리를 위한 설계 (바꿀 때 주의)
@@ -33,9 +35,14 @@ lustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 - **픽셀 형식**: 디코딩 직후 배경색과 알파를 합성해 `Vec<u32>`(픽셀당 4바이트)로 바꾸고 원본 `DynamicImage`는 버림. softbuffer에 그대로 복사할 수 있는 형식임.
 - **캐시 범위**: 디코딩된 이미지는 현재 장 ±1만 유지 (`App::request`에서 범위 밖은 제거).
 - **로더 스레드 1개**: `Loader`가 대기열을 받아서 처리. 장을 넘길 때마다 대기열을 통째로 교체해서, 빠르게 넘기면 오래된 요청은 버려짐. 압축파일이 바뀌면 `generation`을 올려 이전 결과를 무시함.
-- **압축파일 핸들 재사용**: zip/7z는 `Reader`가 핸들을 열어둔 채 재사용함. 전체를 풀지 않고 필요한 항목만 읽음. zip은 이름 대신 인덱스로 찾음 (이름 인코딩이 깨져도 정상 동작).
+- **압축파일 핸들 재사용**: zip/7z/tar는 `Reader`가 핸들을 열어둔 채 재사용함. 전체를 풀지 않고 필요한 항목만 읽음. zip은 이름 대신 인덱스로 찾음.
+- **zip 파일명 인코딩**: UTF-8이 아닌 이름들을 모아 chardetng로 한 번에 추정 (encoding_rs로 변환).
+- **tar**: 목록 작성 때 각 항목의 데이터 위치/크기를 기록해 두고 바로 seek해서 읽음.
+- **7z 커서** (`SzCursor`): 솔리드 블록을 전용 스레드가 순서대로 풀고 크기 0 채널로 한 장씩 넘김. 앞으로 넘기면 이어서 풀기만 해서 빠름. 저장 순서가 정렬 순서와 다르면(역순 등) 지나가는 항목 중 정렬 기준 다음 24장(`SZ_AHEAD`), 최대 32MB(`SZ_CACHE_MAX`)만 보관함. 커서가 살아있는 동안 LZMA 사전 메모리를 유지함.
+- **애니메이션** (`Player`): 프레임을 미리 다 풀지 않음. `Decoded`에는 첫 프레임 + 압축된 원본 바이트만 두고, 재생 스레드가 한 장씩 디코딩해서 크기 1 채널로 넘김 (메모리: 표시 1장 + 대기 1장 + 디코딩 중 1장). 이미지를 넘기면 `Player`가 drop되어 스레드도 종료됨. 재생 중일 때만 `ControlFlow::WaitUntil`, 정지/일시정지면 `Wait`.
 - **확대/축소 결과 캐시**: 결과가 1600만 픽셀(`SCALE_CACHE_MAX_PX`) 이하면 fast_image_resize로 고품질 리사이즈하고 캐시함. 그보다 크면 캐시 없이 매 프레임 nearest 샘플링해서 메모리 폭증을 막음.
-- **대기 방식 이벤트 루프**: `ControlFlow::Wait`라서 입력이 없으면 CPU를 안 씀.
+- **부드러운 확대/축소** (`ZoomAnim`): 110ms ease-out quart 보간(시작을 한 프레임 앞당겨 첫 프레임부터 움직임), 배율은 로그 공간에서 보간. 기준점(커서/화면 중앙) 아래 이미지 위치를 고정. 전환 중에는 리사이즈 캐시 없이 nearest 샘플링(창 크기만큼만), 끝난 뒤 한 번 고품질 리사이즈. 프레임 간격은 `FRAME_MIN`(8ms)으로 제한.
+- **대기 방식 이벤트 루프**: `ControlFlow::Wait`라서 입력이 없으면 CPU를 안 씀 (애니메이션 재생·확대/축소 전환 중만 예외).
 - **릴리스 프로필**: `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`.
 - 의존성 기능은 필요한 것만 켬 (`image`는 `default-features = false`, `resvg`의 text 기능 꺼짐 등). 기능을 켤 때 바이너리 크기와 메모리 영향을 확인할 것.
 
@@ -48,13 +55,19 @@ cargo build --release --target x86_64-pc-windows-gnu   # mingw-w64-gcc 필요
 
 Windows exe는 시스템 DLL만 참조해야 함 (`x86_64-w64-mingw32-objdump -p <exe> | grep "DLL Name"`로 확인).
 
+테스트:
+
+```sh
+cargo test --release                                                # 정렬 단위 테스트
+PROBE=<파일|폴더|압축파일> cargo test --release probe -- --ignored --nocapture   # 항목별 디코딩 결과/시간
+```
+
 Rust는 mise로 관리함 (`mise.toml`). 성능 관련 변경 후에는 실제 이미지/압축파일로 실행해서 메모리 사용량(`grep VmRSS /proc/<pid>/status`)이 늘지 않았는지 확인할 것.
 
 ## 알려진 제한 / 이후 과제
 
 - HEIC: 순수 Rust 디코더가 없어서 미지원.
-- AVIF: rav1d(dav1d의 Rust 포팅)로 추가할 수 있음.
+- AVIF: 타일(grid) 방식과 애니메이션 AVIF는 avif-parse가 지원 안 함. HDR(PQ/HLG) 톤매핑 없음. YUV→RGB는 f32 단일 스레드.
 - RAR/CBR: 순수 Rust 구현이 없어서 미지원.
-- GIF 애니메이션: 첫 프레임만 표시.
-- 7z 솔리드 압축은 항목 하나를 읽을 때도 블록 앞부분부터 풀어야 해서 느릴 수 있음.
-- tar는 항목을 읽을 때마다 처음부터 순차 탐색함.
+- 7z 솔리드에서 뒤로 넘기면 블록을 처음부터 다시 풂 (앞으로 넘기기에 최적화됨).
+- 애니메이션은 매 루프마다 다시 디코딩함 (메모리 대신 CPU 사용).

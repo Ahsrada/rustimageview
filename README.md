@@ -12,11 +12,11 @@
 [Releases](https://github.com/Ahsrada/rustimageview/releases)에서 받아서 압축 풀고 실행.
 
 ```sh
-tar xzf lustimgview-0.1.0-x86_64-linux.tar.gz
-cp lustimgview-0.1.0-x86_64-linux/lustimgview ~/.local/bin/
+tar xzf lustimgview-0.2.0-x86_64-linux.tar.gz
+cp lustimgview-0.2.0-x86_64-linux/lustimgview ~/.local/bin/
 ```
 
-Windows: `lustimgview-0.1.0-x86_64-windows.zip`을 받아 압축 풀고 `lustimgview.exe` 실행 (Windows 10 이상, 추가 설치 없음). 이미지 파일의 "연결 프로그램"으로 지정하거나 exe에 파일을 끌어다 놓아도 됨.
+Windows: `lustimgview-0.2.0-x86_64-windows.zip`을 받아 압축 풀고 `lustimgview.exe` 실행 (Windows 10 이상, 추가 설치 없음). 이미지 파일의 "연결 프로그램"으로 지정하거나 exe에 파일을 끌어다 놓아도 됨.
 
 직접 빌드:
 
@@ -50,9 +50,10 @@ lustimgview 만화.cbz      # 압축파일 안 이미지
 | `↑` `↓` `k` `j` | 스크롤 |
 | `Home` `g` / `End` `G` | 처음 / 마지막 장 |
 | `+` `-` | 확대 / 축소 |
-| `0` / `w` / `1` | 창에 맞춤 / 너비에 맞춤 / 원본 크기 |
+| `0` / `w` / `1` | 창에 맞춤 (작은 그림은 확대 안 함) / 너비에 맞춤 / 원본 크기 |
 | `[` `]` | 같은 폴더의 이전 / 다음 압축파일 |
 | `f` `Enter` `F11` | 전체화면 |
+| `.` | 애니메이션 재생 / 일시정지 |
 | `i` | 정보 표시 켜기/끄기 |
 | `?` `F1` | 도움말 |
 | `q` `Esc` | 종료 (전체화면이면 Esc는 전체화면 해제) |
@@ -71,15 +72,18 @@ lustimgview 만화.cbz      # 압축파일 안 이미지
 
 ## 지원 포맷
 
-- **이미지**: JPG, PNG, GIF, WebP, BMP, TIFF, ICO, TGA, DDS, EXR, HDR, PNM, QOI, JXL, SVG
+- **이미지**: JPG, PNG, GIF, WebP, AVIF, BMP, TIFF, ICO, TGA, DDS, EXR, HDR, PNM, QOI, JXL, SVG
   - 사진의 회전 정보(EXIF)를 반영함
+  - 애니메이션 GIF / WebP / APNG 재생 (정보 표시에 `frame 3/48`)
 - **압축파일**: ZIP/CBZ, 7Z/CB7, TAR/CBT
+  - zip 안 한글/일본어/중국어 파일명 자동 인식 (CP949, Shift_JIS, GBK 등)
+  - 압축파일 안 폴더별로 정렬 (같은 단계에서는 파일 먼저)
 
 ### 미지원
 
-- HEIC, AVIF
+- HEIC
+- 타일(grid) 방식 AVIF, 애니메이션 AVIF
 - RAR, CBR
-- GIF 애니메이션 (첫 프레임만 표시)
 
 ## 라이선스
 

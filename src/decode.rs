@@ -1,8 +1,10 @@
 //! 바이트 → 화면용 픽셀(0x00RRGGBB, 배경과 알파 합성 완료) 디코딩.
 
 use std::io::Cursor;
+use std::sync::Arc;
+use std::time::Duration;
 
-use image::{DynamicImage, ImageDecoder, ImageReader};
+use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 
 use crate::source::ext_of;
 
@@ -11,34 +13,63 @@ pub const BG: u32 = 0x181818;
 pub struct Decoded {
     pub w: u32,
     pub h: u32,
+    /// 첫 프레임 (정지 이미지는 이것뿐)
     pub px: Vec<u32>,
     pub bytes: u64,
     pub format: String,
+    /// 애니메이션이면 원본(압축된) 바이트만 보관. 프레임은 재생하면서 한 장씩 디코딩한다.
+    pub anim: Option<Anim>,
 }
 
-pub fn decode(data: &[u8], name: &str) -> Result<Decoded, String> {
+#[derive(Clone)]
+pub struct Anim {
+    pub format: ImageFormat,
+    pub data: Arc<[u8]>,
+    pub first_delay: Duration,
+}
+
+pub fn decode(data: Vec<u8>, name: &str) -> Result<Decoded, String> {
     let ext = ext_of(name);
     let bytes = data.len() as u64;
+    let mut anim = None;
     let (w, h, px, format) = if ext == "svg" || ext == "svgz" {
-        decode_svg(data)?
-    } else if ext == "jxl" || is_jxl(data) {
-        decode_jxl(data)?
+        decode_svg(&data)?
+    } else if ext == "jxl" || is_jxl(&data) {
+        decode_jxl(&data)?
+    } else if ext == "avif" || is_avif(&data) {
+        crate::avif::decode(&data)?
     } else {
-        decode_raster(data, &ext)?
+        let (out, a) = decode_raster(data, &ext)?;
+        anim = a;
+        out
     };
-    Ok(Decoded { w, h, px, bytes, format })
+    Ok(Decoded { w, h, px, bytes, format, anim })
 }
 
-type Out = (u32, u32, Vec<u32>, String);
+pub type Out = (u32, u32, Vec<u32>, String);
 
-fn decode_raster(data: &[u8], ext: &str) -> Result<Out, String> {
-    let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format().map_err(|e| e.to_string())?;
+fn decode_raster(data: Vec<u8>, ext: &str) -> Result<(Out, Option<Anim>), String> {
+    let mut reader = ImageReader::new(Cursor::new(&data[..])).with_guessed_format().map_err(|e| e.to_string())?;
     if reader.format().is_none() {
-        if let Some(f) = image::ImageFormat::from_extension(ext) {
+        if let Some(f) = ImageFormat::from_extension(ext) {
             reader.set_format(f);
         }
     }
-    let format = reader.format().map(|f| format!("{f:?}").to_uppercase()).unwrap_or_else(|| ext.to_uppercase());
+    let fmt = reader.format();
+    let format = fmt.map(|f| format!("{f:?}").to_uppercase()).unwrap_or_else(|| ext.to_uppercase());
+    if let Some(f) = fmt.filter(|f| matches!(f, ImageFormat::Gif | ImageFormat::WebP | ImageFormat::Png)) {
+        if is_animated(f, &data) {
+            let data: Arc<[u8]> = data.into();
+            let mut frames = frames(f, data.clone()).map_err(|e| e.to_string())?;
+            let first = frames.next().ok_or("no frames")?.map_err(|e| e.to_string())?;
+            let first_delay = frame_delay(&first);
+            let buf = first.into_buffer();
+            let (w, h) = buf.dimensions();
+            let px = rgba_to_px(buf.as_raw());
+            let name = if f == ImageFormat::Png { "APNG".into() } else { format };
+            return Ok(((w, h, px, name), Some(Anim { format: f, data, first_delay })));
+        }
+    }
     let mut dec = reader.into_decoder().map_err(|e| e.to_string())?;
     let orient = dec.orientation().ok();
     let mut img = DynamicImage::from_decoder(dec).map_err(|e| e.to_string())?;
@@ -49,9 +80,47 @@ fn decode_raster(data: &[u8], ext: &str) -> Result<Out, String> {
     let px = match img {
         DynamicImage::ImageRgb8(b) => b.pixels().map(|p| rgb(p[0], p[1], p[2])).collect(),
         DynamicImage::ImageLuma8(b) => b.pixels().map(|p| rgb(p[0], p[0], p[0])).collect(),
-        other => other.into_rgba8().pixels().map(|p| blend(p[0], p[1], p[2], p[3])).collect(),
+        other => rgba_to_px(other.into_rgba8().as_raw()),
     };
-    Ok((w, h, px, format))
+    Ok(((w, h, px, format), None))
+}
+
+/// 프레임이 2장 이상인지 (헤더만 보거나, GIF는 두 번째 프레임 존재 여부만 확인)
+fn is_animated(f: ImageFormat, data: &[u8]) -> bool {
+    let c = Cursor::new(data);
+    match f {
+        ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(c).is_ok_and(|d| d.has_animation()),
+        ImageFormat::Png => image::codecs::png::PngDecoder::new(c).is_ok_and(|d| d.is_apng().unwrap_or(false)),
+        ImageFormat::Gif => image::codecs::gif::GifDecoder::new(c).is_ok_and(|d| d.into_frames().take(2).count() == 2),
+        _ => false,
+    }
+}
+
+pub type FrameIter = Box<dyn Iterator<Item = image::ImageResult<image::Frame>>>;
+
+/// 애니메이션 프레임 순회자 (원본 바이트를 공유하며 한 장씩 디코딩)
+pub fn frames(f: ImageFormat, data: Arc<[u8]>) -> image::ImageResult<FrameIter> {
+    let c = Cursor::new(data);
+    Ok(match f {
+        ImageFormat::Gif => Box::new(image::codecs::gif::GifDecoder::new(c)?.into_frames()),
+        ImageFormat::WebP => Box::new(image::codecs::webp::WebPDecoder::new(c)?.into_frames()),
+        _ => Box::new(image::codecs::png::PngDecoder::new(c)?.apng()?.into_frames()),
+    })
+}
+
+pub fn frame_delay(f: &image::Frame) -> Duration {
+    let (n, d) = f.delay().numer_denom_ms();
+    let ms = if d == 0 { 0 } else { n / d };
+    // 브라우저와 동일: 너무 짧은 지연(0~10ms)은 100ms로
+    Duration::from_millis(if ms <= 10 { 100 } else { ms as u64 })
+}
+
+pub fn rgba_to_px(raw: &[u8]) -> Vec<u32> {
+    raw.chunks_exact(4).map(|p| blend(p[0], p[1], p[2], p[3])).collect()
+}
+
+fn is_avif(d: &[u8]) -> bool {
+    d.len() > 12 && &d[4..8] == b"ftyp" && (&d[8..12] == b"avif" || &d[8..12] == b"avis")
 }
 
 fn is_jxl(d: &[u8]) -> bool {
@@ -100,12 +169,12 @@ fn decode_svg(data: &[u8]) -> Result<Out, String> {
 }
 
 #[inline]
-fn rgb(r: u8, g: u8, b: u8) -> u32 {
+pub fn rgb(r: u8, g: u8, b: u8) -> u32 {
     ((r as u32) << 16) | ((g as u32) << 8) | b as u32
 }
 
 #[inline]
-fn blend(r: u8, g: u8, b: u8, a: u8) -> u32 {
+pub fn blend(r: u8, g: u8, b: u8, a: u8) -> u32 {
     if a == 255 {
         return rgb(r, g, b);
     }
