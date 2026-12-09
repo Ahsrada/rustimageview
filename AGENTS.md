@@ -19,6 +19,11 @@ lustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 - **GPU 안 씀.** winit + softbuffer로 CPU 렌더링. wgpu, OpenGL 같은 GPU 스택은 메모리를 많이 써서 넣지 않음.
 - 폰트는 번들하지 않고 런타임에 시스템 폰트를 찾아 씀 (`src/font.rs`).
 
+## 커밋 / 릴리스
+
+- 커밋 메시지, PR, 릴리스 노트에 AI 작성 표시를 넣지 않음: `Co-Authored-By: Claude ...` 같은 공동 작성자 줄, "Generated with Claude Code" 문구 모두 금지. 작성자는 저장소 주인만.
+- 릴리스: 버전은 `Cargo.toml` + README의 다운로드 파일명을 같이 올림. Linux `tar.gz`와 Windows `zip`(exe + LICENSE + README)을 첨부.
+
 ## 구조
 
 | 파일 | 역할 |
