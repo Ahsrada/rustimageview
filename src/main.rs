@@ -5,6 +5,7 @@ mod decode;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod dnd;
 mod font;
+mod settings;
 mod source;
 
 use std::collections::{HashMap, VecDeque};
@@ -21,7 +22,7 @@ use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Fullscreen, Window, WindowId};
+use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 
 use decode::{BG, Decoded};
 use source::Source;
@@ -365,7 +366,7 @@ impl App {
         if n == 0 {
             return;
         }
-        let idx = idx.clamp(0, n - 1) as usize;
+        let idx = idx.rem_euclid(n) as usize; // 마지막 다음은 처음으로, 처음 이전은 마지막으로
         if idx == self.cur {
             return;
         }
@@ -570,14 +571,15 @@ impl App {
         let shift = self.mods.shift_key();
         let jump = if shift { 10 } else { 1 };
         match ev.logical_key.as_ref() {
-            Key::Named(NamedKey::ArrowRight) | Key::Character("l" | "n" | "L" | "N") => self.side(jump),
-            Key::Named(NamedKey::ArrowLeft) | Key::Character("h" | "p" | "H" | "P") => self.side(-jump),
+            // 그림이 창보다 크면 방향키/WASD로 이동, 가로는 끝에 닿으면 장 넘김
+            Key::Named(NamedKey::ArrowRight) | Key::Character("d" | "D" | "l" | "n" | "L" | "N") => self.side(jump),
+            Key::Named(NamedKey::ArrowLeft) | Key::Character("a" | "A" | "h" | "p" | "H" | "P") => self.side(-jump),
             Key::Named(NamedKey::Backspace) => self.step(-1),
-            Key::Named(NamedKey::ArrowDown) | Key::Character("j") => {
+            Key::Named(NamedKey::ArrowDown) | Key::Character("s" | "j") => {
                 let wh = self.last_geo.map(|g| g.wh as f64).unwrap_or(0.0);
                 self.scroll(wh * 0.15, true);
             }
-            Key::Named(NamedKey::ArrowUp) | Key::Character("k") => {
+            Key::Named(NamedKey::ArrowUp) | Key::Character("w" | "k") => {
                 let wh = self.last_geo.map(|g| g.wh as f64).unwrap_or(0.0);
                 self.scroll(-wh * 0.15, true);
             }
@@ -585,12 +587,12 @@ impl App {
             Key::Named(NamedKey::PageDown) => self.page(true),
             Key::Named(NamedKey::PageUp) => self.page(false),
             Key::Named(NamedKey::Home) | Key::Character("g") => self.go(0, Place::Top),
-            Key::Named(NamedKey::End) | Key::Character("G") => self.go(isize::MAX, Place::Top),
+            Key::Named(NamedKey::End) | Key::Character("G") => self.go(self.src.len() as isize - 1, Place::Top),
             Key::Character("+" | "=") => self.zoom_by(1.25, None),
             Key::Character("-" | "_") => self.zoom_by(0.8, None),
-            Key::Character("0") => self.set_zoom(Zoom::Fit),
-            Key::Character("w") => self.set_zoom(Zoom::FitWidth),
             Key::Character("1") => self.set_zoom(Zoom::Manual(1.0)),
+            Key::Character("2") => self.set_zoom(Zoom::FitWidth),
+            Key::Character("3") => self.set_zoom(Zoom::Fit),
             Key::Character("f") | Key::Named(NamedKey::F11 | NamedKey::Enter) => self.toggle_fullscreen(),
             Key::Character("i") => {
                 self.info = !self.info;
@@ -805,19 +807,19 @@ fn scale_for_mode(zoom: Zoom, iw: u32, ih: u32, ww: u32, wh: u32) -> f64 {
 }
 
 const HELP: &[&str] = &[
-    "→ / l / n        next (zoomed: scroll right first)  Shift: +10",
-    "← / h / p / BS   previous",
+    "← → / A D        previous / next  (Shift: 10)",
+    "                 zoomed in: pan first, then turn page",
+    "↑ ↓ / W S        pan up / down",
     "Space / PgDn     scroll down, then next",
     "Shift+Space/PgUp scroll up, then previous",
-    "↑ ↓ / j k        scroll",
-    "Home End / g G   first / last",
+    "Home / End       first / last  (next/prev wrap around)",
+    "1 / 2 / 3        100% / fit width / fit window",
     "+ / -            zoom (Ctrl+wheel)",
-    "0 / w / 1        fit (no upscale) / fit width / 100%",
     "[ / ]            previous / next archive",
-    "f / Enter / F11  fullscreen",
+    "F / F11 / Enter  fullscreen",
     ".                play / pause animation",
-    "i                info overlay",
-    "q / Esc          quit",
+    "I                info overlay",
+    "Q / Esc          quit",
 ];
 
 fn draw_box(text: &mut font::Text, buf: &mut [u32], ww: usize, wh: usize, lines: &[String], scale: f32, top: bool) {
@@ -873,9 +875,16 @@ impl ApplicationHandler<UserEvent> for App {
         if self.window.is_some() {
             return;
         }
+        let cfg = settings::Settings::load();
         let attrs = Window::default_attributes()
             .with_title("lustimgview")
-            .with_inner_size(LogicalSize::new(1100.0, 1300.0));
+            .with_inner_size(LogicalSize::new(cfg.window_width, cfg.window_height));
+        // 제목줄/작업표시줄 아이콘: exe에 넣은 리소스 1번 (build.rs)
+        #[cfg(windows)]
+        let attrs = {
+            use winit::platform::windows::IconExtWindows;
+            attrs.with_window_icon(winit::window::Icon::from_resource(1, None).ok())
+        };
         #[cfg(all(unix, not(target_os = "macos")))]
         let attrs = {
             use winit::platform::wayland::WindowAttributesExtWayland;
@@ -918,6 +927,15 @@ impl ApplicationHandler<UserEvent> for App {
         el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
         if redraw {
             self.redraw();
+        }
+    }
+
+    /// 종료 시 창 크기 저장 (전체화면이면 이전 값 유지)
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        let Some(w) = &self.window else { return };
+        if w.fullscreen().is_none() {
+            let size = w.inner_size().to_logical::<f64>(w.scale_factor());
+            settings::Settings { window_width: size.width, window_height: size.height }.save();
         }
     }
 
@@ -977,6 +995,9 @@ impl ApplicationHandler<UserEvent> for App {
                     self.scroll_anim = None;
                 }
                 self.drag = (state == ElementState::Pressed).then_some(self.cursor);
+                if let Some(w) = &self.window {
+                    w.set_cursor(if self.drag.is_some() { CursorIcon::Grabbing } else { CursorIcon::Default });
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let p = (position.x, position.y);

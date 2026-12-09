@@ -28,6 +28,7 @@ lustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 | `src/decode.rs` | 바이트 → 화면 픽셀(`u32` 0x00RRGGBB) 디코딩, 애니메이션 판별/프레임 순회 |
 | `src/dnd.rs` | Wayland 드래그앤드롭 (winit 0.30이 Wayland DnD 미지원 → winit의 wl_display를 공유해 별도 큐로 wl_data_device 처리). 다른 OS는 winit `DroppedFile` |
 | `src/avif.rs` | AVIF: avif-parse(컨테이너) + rav1d(AV1, asm 없이 순수 Rust) + YUV→RGB |
+| `src/settings.rs` | exe 옆 `settings.json` 읽기/쓰기 (숫자 값만 읽는 최소 파서, serde 없음) |
 | `src/font.rs` | 오버레이 글자 렌더링 (ab_glyph, 시스템 폰트 지연 로드) |
 
 ## 속도와 메모리를 위한 설계 (바꿀 때 주의)
@@ -47,6 +48,12 @@ lustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 - **대기 방식 이벤트 루프**: `ControlFlow::Wait`라서 입력이 없으면 CPU를 안 씀 (애니메이션 재생·확대/축소 전환 중만 예외).
 - **릴리스 프로필**: `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`.
 - 의존성 기능은 필요한 것만 켬 (`image`는 `default-features = false`, `resvg`의 text 기능 꺼짐 등). 기능을 켤 때 바이너리 크기와 메모리 영향을 확인할 것.
+
+## 아이콘
+
+- `assets/icons/gen.py`가 SVG를 만들고 rsvg-convert로 PNG를 뽑아 PNG 기반 ICO를 직접 씀 (BMP ICO는 개당 ~370KB라 exe가 7MB 커짐). 결과물(`assets/icons/out/`)은 커밋되어 있어 빌드에 rsvg가 필요 없음.
+- `build.rs` + `assets/lustimgview.rc`(embed-resource, 빌드 전용)로 Windows exe에만 포함. 1 = 앱 아이콘, 2부터 포맷 아이콘 (rc 파일의 순서 = 파일 연결 시 아이콘 인덱스).
+- 디자인: 앱 = 보라 그라데이션 + 사진 프레임(Rust 주황 해) + `R'Img`, 16~32px는 글자 없는 버전. 포맷 = 직사각형 프레임 안 확장자명, 만화 압축파일(cbz/cb7/cbt)은 Rust 주황.
 
 ## 빌드 / 확인
 

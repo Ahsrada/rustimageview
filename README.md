@@ -12,11 +12,11 @@
 [Releases](https://github.com/Ahsrada/rustimageview/releases)에서 받아서 압축 풀고 실행.
 
 ```sh
-tar xzf lustimgview-0.2.1-x86_64-linux.tar.gz
-cp lustimgview-0.2.1-x86_64-linux/lustimgview ~/.local/bin/
+tar xzf lustimgview-0.3.0-x86_64-linux.tar.gz
+cp lustimgview-0.3.0-x86_64-linux/lustimgview ~/.local/bin/
 ```
 
-Windows: `lustimgview-0.2.1-x86_64-windows.zip`을 받아 압축 풀고 `lustimgview.exe` 실행 (Windows 10 이상, 추가 설치 없음). 이미지 파일의 "연결 프로그램"으로 지정하거나 exe에 파일을 끌어다 놓아도 됨.
+Windows: `lustimgview-0.3.0-x86_64-windows.zip`을 받아 압축 풀고 `lustimgview.exe` 실행 (Windows 10 이상, 추가 설치 없음). 이미지 파일의 "연결 프로그램"으로 지정하거나 exe에 파일을 끌어다 놓아도 됨.
 
 직접 빌드:
 
@@ -43,22 +43,36 @@ lustimgview 만화.cbz      # 압축파일 안 이미지
 
 | 키 | 동작 |
 |---|---|
-| `→` `l` `n` | 다음 장 (Shift: 10장). 확대해서 그림이 창보다 넓으면 먼저 오른쪽으로 스크롤 |
-| `←` `h` `p` `Backspace` | 이전 장 (Shift: 10장). 확대 시 먼저 왼쪽으로 스크롤 |
+| `←` `→` / `A` `D` | 이전 / 다음 장 (Shift: 10장). 그림이 창보다 넓으면 먼저 가로 이동, 끝에 닿으면 장 넘김 |
+| `↑` `↓` / `W` `S` | 위 / 아래 이동 (그림이 창보다 길 때) |
 | `Space` / `PgDn` | 아래로 스크롤, 끝이면 다음 장 |
 | `Shift+Space` / `PgUp` | 위로 스크롤, 처음이면 이전 장 |
-| `↑` `↓` `k` `j` | 스크롤 |
-| `Home` `g` / `End` `G` | 처음 / 마지막 장 |
+| `Home` / `End` | 처음 / 마지막 장 |
+| `1` / `2` / `3` | 원본 크기 / 너비에 맞춤 / 창에 맞춤 (기본, 작은 그림은 확대 안 함) |
 | `+` `-` | 확대 / 축소 |
-| `0` / `w` / `1` | 창에 맞춤 (작은 그림은 확대 안 함) / 너비에 맞춤 / 원본 크기 |
 | `[` `]` | 같은 폴더의 이전 / 다음 압축파일 |
-| `f` `Enter` `F11` | 전체화면 |
+| `F` `F11` `Enter` | 전체화면 |
 | `.` | 애니메이션 재생 / 일시정지 |
-| `i` | 정보 표시 켜기/끄기 |
+| `I` | 정보 표시 켜기/끄기 |
 | `?` `F1` | 도움말 |
-| `q` `Esc` | 종료 (전체화면이면 Esc는 전체화면 해제) |
+| `Q` `Esc` | 종료 (전체화면이면 Esc는 전체화면 해제) |
+
+vim 키(`h` `j` `k` `l`, `g` `G`)와 `n` `p` `Backspace`도 그대로 동작함.
 
 마우스: 휠 = 스크롤/장 넘김, `Ctrl+휠` = 커서 위치 기준 확대/축소, 드래그 = 이동.
+
+마지막 장에서 다음으로 가면 첫 장으로, 첫 장에서 이전으로 가면 마지막 장으로 돌아감.
+
+## 설정
+
+실행 파일과 같은 폴더의 `settings.json`에 저장됨 (포터블). 종료할 때의 창 크기를 기억함 (처음엔 1280×760).
+
+```json
+{
+  "window_width": 1280,
+  "window_height": 760
+}
+```
 
 ## 정보 표시
 
