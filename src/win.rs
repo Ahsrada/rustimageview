@@ -127,11 +127,20 @@ fn unregister(ext: &str) {
 }
 
 /// 환경설정 대화상자 (assets/lustimgview.rc의 100번)
-pub fn preferences(hwnd: HWND) {
+const ID_WHEEL_ZOOM: i32 = 910;
+const ID_WHEEL_NAV: i32 = 911;
+
+thread_local! {
+    /// 대화상자와 주고받는 "휠 = 확대/축소" 값 (모달이라 같은 스레드에서만 씀)
+    static WHEEL_ZOOM: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// 환경설정 대화상자. 적용하면 새 "휠 = 확대/축소" 값을, 취소하면 None
+pub fn preferences(hwnd: HWND, wheel_zoom: bool) -> Option<bool> {
+    WHEEL_ZOOM.set(wheel_zoom);
     // SAFETY: 리소스는 exe에 포함됨 (build.rs), 대화상자는 닫힐 때까지 모달
-    unsafe {
-        DialogBoxParamW(GetModuleHandleW(null()), 100 as _, hwnd, Some(dlg_proc), 0);
-    }
+    let r = unsafe { DialogBoxParamW(GetModuleHandleW(null()), 100 as _, hwnd, Some(dlg_proc), 0) };
+    (r == 1).then(|| WHEEL_ZOOM.get())
 }
 
 unsafe extern "system" fn dlg_proc(h: HWND, msg: u32, wp: WPARAM, _: LPARAM) -> isize {
@@ -145,11 +154,16 @@ unsafe extern "system" fn dlg_proc(h: HWND, msg: u32, wp: WPARAM, _: LPARAM) -> 
     match msg {
         WM_INITDIALOG => {
             set_all(&|i| is_registered(ASSOC_GROUPS[i].1[0]));
+            let id = if WHEEL_ZOOM.get() { ID_WHEEL_ZOOM } else { ID_WHEEL_NAV };
+            // SAFETY: h는 이 대화상자
+            unsafe { CheckDlgButton(h, id, BST_CHECKED) };
             1
         }
         WM_COMMAND => {
             match (wp & 0xFFFF) as i32 {
                 1 => {
+                    // SAFETY: h는 이 대화상자
+                    WHEEL_ZOOM.set(unsafe { IsDlgButtonChecked(h, ID_WHEEL_ZOOM) } == BST_CHECKED);
                     apply(h);
                     // SAFETY: 모달 대화상자 종료
                     unsafe { EndDialog(h, 1) };

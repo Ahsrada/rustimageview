@@ -285,6 +285,8 @@ struct App {
     /// 최대화/전체화면이 아닐 때의 창 크기(논리)와 위치(물리) → 종료 시 저장
     normal_size: (f64, f64),
     normal_pos: Option<(i32, i32)>,
+    /// 설정: true면 휠 = 확대/축소, Ctrl+휠 = 이동
+    wheel_zoom: bool,
 }
 
 impl App {
@@ -322,6 +324,7 @@ impl App {
             status: None,
             normal_size: (1280.0, 760.0),
             normal_pos: None,
+            wheel_zoom: true,
         };
         app.open(path);
         app
@@ -643,7 +646,11 @@ impl App {
         };
         match win::context_menu(hwnd, self.info) {
             Some(win::MenuCmd::ToggleInfo) => self.toggle_info(),
-            Some(win::MenuCmd::Preferences) => win::preferences(hwnd),
+            Some(win::MenuCmd::Preferences) => {
+                if let Some(z) = win::preferences(hwnd, self.wheel_zoom) {
+                    self.wheel_zoom = z;
+                }
+            }
             None => {}
         }
     }
@@ -856,7 +863,7 @@ const HELP: &[&str] = &[
     "Shift+Space/PgUp scroll up, then previous",
     "Home / End       first / last  (next/prev wrap around)",
     "1 / 2 / 3        100% / fit width / fit window",
-    "+ / -            zoom (Ctrl+wheel)",
+    "+ / -            zoom (wheel or Ctrl+wheel, see preferences)",
     "[ / ]            previous / next archive",
     "F / F11 / Enter  fullscreen",
     ".                play / pause animation",
@@ -920,6 +927,7 @@ impl ApplicationHandler<UserEvent> for App {
         let cfg = settings::Settings::load();
         self.normal_size = (cfg.window_width, cfg.window_height);
         self.info = cfg.show_info;
+        self.wheel_zoom = cfg.wheel_zoom;
         // 저장된 위치가 지금 연결된 모니터 안에 있을 때만 사용 (모니터를 뺀 경우 화면 밖에 뜨지 않게)
         self.normal_pos = cfg.window_x.zip(cfg.window_y).filter(|&(x, y)| {
             el.available_monitors().any(|m| {
@@ -998,6 +1006,7 @@ impl ApplicationHandler<UserEvent> for App {
             maximized: w.is_maximized(),
             fullscreen: w.fullscreen().is_some(),
             show_info: self.info,
+            wheel_zoom: self.wheel_zoom,
         }
         .save();
     }
@@ -1052,7 +1061,8 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::DroppedFile(p) => self.open(p),
             WindowEvent::MouseWheel { delta, .. } => {
                 let wh = self.last_geo.map(|g| g.wh as f64).unwrap_or(800.0);
-                if self.mods.control_key() {
+                // 설정에 따라 휠/Ctrl+휠 중 하나는 확대/축소, 다른 하나는 이동
+                if self.mods.control_key() != self.wheel_zoom {
                     // 휠 한 칸 = 1.25배, 터치패드는 이동량에 비례
                     let f = match delta {
                         MouseScrollDelta::LineDelta(_, y) => 1.25f64.powf(y as f64),

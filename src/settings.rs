@@ -12,6 +12,8 @@ pub struct Settings {
     pub maximized: bool,
     pub fullscreen: bool,
     pub show_info: bool,
+    /// true: 휠 = 확대/축소, Ctrl+휠 = 이동 / false: 반대
+    pub wheel_zoom: bool,
 }
 
 impl Default for Settings {
@@ -24,6 +26,7 @@ impl Default for Settings {
             maximized: false,
             fullscreen: false,
             show_info: true,
+            wheel_zoom: true,
         }
     }
 }
@@ -45,6 +48,7 @@ impl Settings {
             maximized: flag(&s, "maximized").unwrap_or(false),
             fullscreen: flag(&s, "fullscreen").unwrap_or(false),
             show_info: flag(&s, "show_info").unwrap_or(true),
+            wheel_zoom: flag(&s, "wheel_zoom").unwrap_or(true),
         }
     }
 
@@ -55,12 +59,13 @@ impl Settings {
             _ => String::new(),
         };
         let json = format!(
-            "{{\n  \"window_width\": {},\n  \"window_height\": {},\n{pos}  \"maximized\": {},\n  \"fullscreen\": {},\n  \"show_info\": {}\n}}\n",
+            "{{\n  \"window_width\": {},\n  \"window_height\": {},\n{pos}  \"maximized\": {},\n  \"fullscreen\": {},\n  \"show_info\": {},\n  \"wheel_zoom\": {}\n}}\n",
             self.window_width.round(),
             self.window_height.round(),
             self.maximized,
             self.fullscreen,
-            self.show_info
+            self.show_info,
+            self.wheel_zoom
         );
         if let Some(p) = path() {
             let _ = std::fs::write(p, json);
