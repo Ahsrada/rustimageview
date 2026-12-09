@@ -1,6 +1,6 @@
 [package]
 name = "lustimgview"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 
 [dependencies]
@@ -15,6 +15,7 @@ tar = { version = "0.4", default-features = false }
 resvg = { version = "0.51", default-features = false }
 jxl-oxide = "0.12"
 bytemuck = "1"
+memmap2 = "0.9"
 rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 avif-parse = "2"
 chardetng = "0.1"

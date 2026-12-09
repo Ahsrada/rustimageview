@@ -12,11 +12,11 @@
 [Releases](https://github.com/Ahsrada/rustimageview/releases)에서 받아서 압축 풀고 실행.
 
 ```sh
-tar xzf lustimgview-0.2.0-x86_64-linux.tar.gz
-cp lustimgview-0.2.0-x86_64-linux/lustimgview ~/.local/bin/
+tar xzf lustimgview-0.2.1-x86_64-linux.tar.gz
+cp lustimgview-0.2.1-x86_64-linux/lustimgview ~/.local/bin/
 ```
 
-Windows: `lustimgview-0.2.0-x86_64-windows.zip`을 받아 압축 풀고 `lustimgview.exe` 실행 (Windows 10 이상, 추가 설치 없음). 이미지 파일의 "연결 프로그램"으로 지정하거나 exe에 파일을 끌어다 놓아도 됨.
+Windows: `lustimgview-0.2.1-x86_64-windows.zip`을 받아 압축 풀고 `lustimgview.exe` 실행 (Windows 10 이상, 추가 설치 없음). 이미지 파일의 "연결 프로그램"으로 지정하거나 exe에 파일을 끌어다 놓아도 됨.
 
 직접 빌드:
 
@@ -43,8 +43,8 @@ lustimgview 만화.cbz      # 압축파일 안 이미지
 
 | 키 | 동작 |
 |---|---|
-| `→` `l` `n` | 다음 장 (Shift: 10장) |
-| `←` `h` `p` `Backspace` | 이전 장 (Shift: 10장) |
+| `→` `l` `n` | 다음 장 (Shift: 10장). 확대해서 그림이 창보다 넓으면 먼저 오른쪽으로 스크롤 |
+| `←` `h` `p` `Backspace` | 이전 장 (Shift: 10장). 확대 시 먼저 왼쪽으로 스크롤 |
 | `Space` / `PgDn` | 아래로 스크롤, 끝이면 다음 장 |
 | `Shift+Space` / `PgUp` | 위로 스크롤, 처음이면 이전 장 |
 | `↑` `↓` `k` `j` | 스크롤 |

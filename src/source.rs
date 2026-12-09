@@ -289,6 +289,9 @@ impl Reader {
                     self.file = Some(File::open(&self.src.path)?);
                 }
                 let f = self.file.as_mut().unwrap();
+                if e.offset.saturating_add(e.size) > f.metadata()?.len() {
+                    return Err(io::Error::other("tar entry exceeds archive size"));
+                }
                 f.seek(SeekFrom::Start(e.offset))?;
                 let mut buf = vec![0u8; e.size as usize];
                 f.read_exact(&mut buf)?;
@@ -431,6 +434,27 @@ mod tests {
         let mut v = vec!["10.jpg", "2.jpg", "1.jpg", "B.jpg", "a.jpg", "002.jpg"];
         v.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(v, ["1.jpg", "002.jpg", "2.jpg", "10.jpg", "a.jpg", "B.jpg"]);
+    }
+
+    /// 목록 이름/순서와, 각 항목을 저장 순서와 다른 순서로 읽어도 내용이 맞는지
+    #[test]
+    fn archives() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let cases: [(&str, &[(&str, &str)]); 3] = [
+            ("cp949.zip", &[("만화_01.jpg", "kr1"), ("만화_02.jpg", "kr2"), ("만화_10.jpg", "kr10")]),
+            // 7z는 ch10, cover, readme, ch2 순으로 저장 → 정렬 순서와 달라 커서 재시작/보관 경로를 탐
+            ("rev.7z", &[("cover.jpg", "cover"), ("ch2/1.jpg", "c2"), ("ch10/1.jpg", "c10")]),
+            ("nest.tar", &[("cover.jpg", "cover"), ("ch2/1.jpg", "c2"), ("ch10/1.jpg", "c10")]),
+        ];
+        for (file, want) in cases {
+            let (src, _) = Source::open(&dir.join(file)).unwrap();
+            let names: Vec<&str> = src.entries.iter().map(|e| e.name.as_str()).collect();
+            assert_eq!(names, want.iter().map(|w| w.0).collect::<Vec<_>>(), "{file}");
+            let mut r = Reader::new(src);
+            for i in [0, 2, 1, 2, 0] {
+                assert_eq!(r.read(i).unwrap(), want[i].1.as_bytes(), "{file} #{i}");
+            }
+        }
     }
 
     #[test]

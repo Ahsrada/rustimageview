@@ -42,6 +42,8 @@ lustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 - **애니메이션** (`Player`): 프레임을 미리 다 풀지 않음. `Decoded`에는 첫 프레임 + 압축된 원본 바이트만 두고, 재생 스레드가 한 장씩 디코딩해서 크기 1 채널로 넘김 (메모리: 표시 1장 + 대기 1장 + 디코딩 중 1장). 이미지를 넘기면 `Player`가 drop되어 스레드도 종료됨. 재생 중일 때만 `ControlFlow::WaitUntil`, 정지/일시정지면 `Wait`.
 - **확대/축소 결과 캐시**: 결과가 1600만 픽셀(`SCALE_CACHE_MAX_PX`) 이하면 fast_image_resize로 고품질 리사이즈하고 캐시함. 그보다 크면 캐시 없이 매 프레임 nearest 샘플링해서 메모리 폭증을 막음.
 - **부드러운 확대/축소** (`ZoomAnim`): 110ms ease-out quart 보간(시작을 한 프레임 앞당겨 첫 프레임부터 움직임), 배율은 로그 공간에서 보간. 기준점(커서/화면 중앙) 아래 이미지 위치를 고정. 전환 중에는 리사이즈 캐시 없이 nearest 샘플링(창 크기만큼만), 끝난 뒤 한 번 고품질 리사이즈. 프레임 간격은 `FRAME_MIN`(8ms)으로 제한.
+- **크기 한도**: 헤더에 적힌 크기로 거대한 메모리를 잡다 죽지 않도록 JXL/AVIF는 `decode::MAX_PIXELS`(128M 픽셀), tar는 항목 범위를 파일 크기와 비교. 일반 포맷은 image 크레이트 기본 한도(512MB).
+- **폰트**: 시스템 폰트를 mmap으로 열어 씀 (CJK 폰트 ~20MB를 통째로 읽지 않음). fc-match는 기본 폰트 1회만 실행.
 - **대기 방식 이벤트 루프**: `ControlFlow::Wait`라서 입력이 없으면 CPU를 안 씀 (애니메이션 재생·확대/축소 전환 중만 예외).
 - **릴리스 프로필**: `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`.
 - 의존성 기능은 필요한 것만 켬 (`image`는 `default-features = false`, `resvg`의 text 기능 꺼짐 등). 기능을 켤 때 바이너리 크기와 메모리 영향을 확인할 것.
@@ -58,7 +60,7 @@ Windows exe는 시스템 DLL만 참조해야 함 (`x86_64-w64-mingw32-objdump -p
 테스트:
 
 ```sh
-cargo test --release                                                # 정렬 단위 테스트
+cargo test --release                                                # 정렬, 압축파일 읽기(tests/fixtures), uri-list
 PROBE=<파일|폴더|압축파일> cargo test --release probe -- --ignored --nocapture   # 항목별 디코딩 결과/시간
 ```
 

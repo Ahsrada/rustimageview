@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
+use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
 
 struct Glyph {
     left: i32,
@@ -18,7 +18,7 @@ struct Glyph {
 pub struct Text {
     candidates: Vec<PathBuf>,
     next: usize,
-    fonts: Vec<FontVec>,
+    fonts: Vec<FontRef<'static>>,
     cache: HashMap<char, Glyph>,
     px: f32,
 }
@@ -41,11 +41,14 @@ impl Text {
         while self.next < self.candidates.len() {
             let p = &self.candidates[self.next];
             self.next += 1;
-            if let Ok(data) = std::fs::read(p) {
-                if let Ok(f) = FontVec::try_from_vec_and_index(data, 0) {
-                    self.fonts.push(f);
-                    return true;
-                }
+            // mmap: CJK 폰트(~20MB)도 실제 쓰는 글리프 페이지만 메모리에 올라옴
+            // SAFETY: 시스템 폰트 파일은 실행 중 바뀌지 않는다고 가정
+            let Ok(map) = std::fs::File::open(p).and_then(|f| unsafe { memmap2::Mmap::map(&f) }) else { continue };
+            // 로드한 폰트는 프로그램 끝까지 쓰므로 leak (최대 후보 수만큼만)
+            let data: &'static [u8] = Box::leak(Box::new(map));
+            if let Ok(f) = FontRef::try_from_slice_and_index(data, 0) {
+                self.fonts.push(f);
+                return true;
             }
         }
         false
@@ -153,12 +156,11 @@ fn candidates() -> Vec<PathBuf> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        for pat in ["sans-serif", "sans-serif:lang=ko", "sans-serif:lang=ja", "sans-serif:lang=zh-cn"] {
-            if let Ok(o) = std::process::Command::new("fc-match").args(["-f", "%{file}", pat]).output() {
-                if let Ok(s) = String::from_utf8(o.stdout) {
-                    if !s.is_empty() {
-                        v.push(s.into());
-                    }
+        // 기본 폰트만 fc-match로 (프로세스 실행 1회), CJK는 아래 고정 경로에서
+        if let Ok(o) = std::process::Command::new("fc-match").args(["-f", "%{file}", "sans-serif"]).output() {
+            if let Ok(s) = String::from_utf8(o.stdout) {
+                if !s.is_empty() {
+                    v.push(s.into());
                 }
             }
         }

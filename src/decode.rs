@@ -58,16 +58,18 @@ fn decode_raster(data: Vec<u8>, ext: &str) -> Result<(Out, Option<Anim>), String
     let fmt = reader.format();
     let format = fmt.map(|f| format!("{f:?}").to_uppercase()).unwrap_or_else(|| ext.to_uppercase());
     if let Some(f) = fmt.filter(|f| matches!(f, ImageFormat::Gif | ImageFormat::WebP | ImageFormat::Png)) {
-        if is_animated(f, &data) {
+        // GIF는 미리 판별하지 않고 프레임 순회로 바로 첫 장을 얻음 (같은 프레임 중복 디코딩 방지)
+        if f == ImageFormat::Gif || is_animated(f, &data) {
             let data: Arc<[u8]> = data.into();
             let mut frames = frames(f, data.clone()).map_err(|e| e.to_string())?;
             let first = frames.next().ok_or("no frames")?.map_err(|e| e.to_string())?;
+            let animated = f != ImageFormat::Gif || matches!(frames.next(), Some(Ok(_)));
             let first_delay = frame_delay(&first);
             let buf = first.into_buffer();
             let (w, h) = buf.dimensions();
             let px = rgba_to_px(buf.as_raw());
             let name = if f == ImageFormat::Png { "APNG".into() } else { format };
-            return Ok(((w, h, px, name), Some(Anim { format: f, data, first_delay })));
+            return Ok(((w, h, px, name), animated.then(|| Anim { format: f, data, first_delay })));
         }
     }
     let mut dec = reader.into_decoder().map_err(|e| e.to_string())?;
@@ -85,13 +87,12 @@ fn decode_raster(data: Vec<u8>, ext: &str) -> Result<(Out, Option<Anim>), String
     Ok(((w, h, px, format), None))
 }
 
-/// 프레임이 2장 이상인지 (헤더만 보거나, GIF는 두 번째 프레임 존재 여부만 확인)
+/// 애니메이션 WebP/APNG인지 (헤더만 확인)
 fn is_animated(f: ImageFormat, data: &[u8]) -> bool {
     let c = Cursor::new(data);
     match f {
         ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(c).is_ok_and(|d| d.has_animation()),
         ImageFormat::Png => image::codecs::png::PngDecoder::new(c).is_ok_and(|d| d.is_apng().unwrap_or(false)),
-        ImageFormat::Gif => image::codecs::gif::GifDecoder::new(c).is_ok_and(|d| d.into_frames().take(2).count() == 2),
         _ => false,
     }
 }
@@ -106,6 +107,13 @@ pub fn frames(f: ImageFormat, data: Arc<[u8]>) -> image::ImageResult<FrameIter> 
         ImageFormat::WebP => Box::new(image::codecs::webp::WebPDecoder::new(c)?.into_frames()),
         _ => Box::new(image::codecs::png::PngDecoder::new(c)?.apng()?.into_frames()),
     })
+}
+
+/// 헤더에 적힌 크기만 믿고 거대한 메모리를 잡다 죽지 않도록 (image 크레이트 기본 한도 512MB와 동일 수준)
+pub const MAX_PIXELS: u64 = 128 * 1024 * 1024;
+
+pub fn check_size(w: u32, h: u32) -> Result<(), String> {
+    if w as u64 * h as u64 > MAX_PIXELS { Err(format!("image too large: {w}×{h}")) } else { Ok(()) }
 }
 
 pub fn frame_delay(f: &image::Frame) -> Duration {
@@ -129,6 +137,7 @@ fn is_jxl(d: &[u8]) -> bool {
 
 fn decode_jxl(data: &[u8]) -> Result<Out, String> {
     let img = jxl_oxide::JxlImage::builder().read(Cursor::new(data)).map_err(|e| e.to_string())?;
+    check_size(img.width(), img.height())?;
     let render = img.render_frame(0).map_err(|e| e.to_string())?;
     let mut stream = render.stream();
     let (w, h, c) = (stream.width(), stream.height(), stream.channels() as usize);

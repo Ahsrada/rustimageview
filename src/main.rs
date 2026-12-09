@@ -225,6 +225,8 @@ const SCROLL_DUR: Duration = Duration::from_millis(110);
 
 /// 부드러운 세로 스크롤 (oy: from → to)
 struct ScrollAnim {
+    /// true: 가로(ox), false: 세로(oy)
+    x: bool,
     from: f64,
     to: f64,
     start: Instant,
@@ -328,6 +330,8 @@ impl App {
                 self.shown = None;
                 self.anim = None;
                 self.scaled = None;
+                self.zoom_anim = None;
+                self.scroll_anim = None;
                 self.cur = start;
                 self.place = Some(Place::Top);
                 self.status = None;
@@ -377,6 +381,14 @@ impl App {
 
     fn step(&mut self, d: isize) {
         self.go(self.cur as isize + d, Place::Top);
+    }
+
+    /// ←→: 그림이 창보다 넓으면(확대 시) 먼저 가로 스크롤, 끝에 닿으면 장 넘김. Shift는 바로 10장.
+    fn side(&mut self, d: isize) {
+        let ww = self.last_geo.map(|g| g.ww as f64).unwrap_or(0.0);
+        if d.abs() > 1 || !self.scroll_axis(true, d.signum() as f64 * ww * 0.15, true) {
+            self.step(d);
+        }
     }
 
     fn update_title(&self) {
@@ -472,22 +484,32 @@ impl App {
 
     /// 세로 스크롤. 움직였으면 true. smooth면 짧게 애니메이션 (연속 입력은 목표에 누적)
     fn scroll(&mut self, dy: f64, smooth: bool) -> bool {
+        self.scroll_axis(false, dy, smooth)
+    }
+
+    fn scroll_axis(&mut self, x: bool, d: f64, smooth: bool) -> bool {
         let Some(g) = self.last_geo else { return false };
-        if g.sh <= g.wh {
+        let (size, view, pos) = if x { (g.sw, g.ww, self.ox) } else { (g.sh, g.wh, self.oy) };
+        if size <= view {
             return false;
         }
-        let max = (g.sh - g.wh) as f64;
-        let cur = self.scroll_anim.as_ref().map_or(self.oy, |a| a.to);
-        let to = (cur + dy).clamp(0.0, max);
+        let max = (size - view) as f64;
+        let cur = match &self.scroll_anim {
+            Some(a) if a.x == x => a.to,
+            _ => pos,
+        };
+        let to = (cur + d).clamp(0.0, max);
         if (to - cur).abs() < 0.5 {
             return false;
         }
+        self.finish_scroll();
         if smooth {
             self.finish_zoom();
             let start = Instant::now() - FRAME_MIN; // 첫 프레임부터 바로 움직임
-            self.scroll_anim = Some(ScrollAnim { from: self.oy, to, start });
+            self.scroll_anim = Some(ScrollAnim { x, from: pos, to, start });
+        } else if x {
+            self.ox = to;
         } else {
-            self.scroll_anim = None;
             self.oy = to;
         }
         self.redraw();
@@ -497,9 +519,17 @@ impl App {
     fn step_scroll(&mut self, now: Instant) {
         let Some(a) = &self.scroll_anim else { return };
         let t = now.duration_since(a.start).as_secs_f64() / SCROLL_DUR.as_secs_f64();
-        self.oy = a.from + (a.to - a.from) * ease(t);
+        let v = a.from + (a.to - a.from) * ease(t);
+        if a.x { self.ox = v } else { self.oy = v }
         if t >= 1.0 {
             self.scroll_anim = None;
+        }
+    }
+
+    /// 진행 중인 스크롤을 목표 위치로 즉시 끝냄 (다른 축 스크롤 시작 시)
+    fn finish_scroll(&mut self) {
+        if let Some(a) = self.scroll_anim.take() {
+            if a.x { self.ox = a.to } else { self.oy = a.to }
         }
     }
 
@@ -540,8 +570,8 @@ impl App {
         let shift = self.mods.shift_key();
         let jump = if shift { 10 } else { 1 };
         match ev.logical_key.as_ref() {
-            Key::Named(NamedKey::ArrowRight) | Key::Character("l" | "n") => self.step(jump),
-            Key::Named(NamedKey::ArrowLeft) | Key::Character("h" | "p") => self.step(-jump),
+            Key::Named(NamedKey::ArrowRight) | Key::Character("l" | "n" | "L" | "N") => self.side(jump),
+            Key::Named(NamedKey::ArrowLeft) | Key::Character("h" | "p" | "H" | "P") => self.side(-jump),
             Key::Named(NamedKey::Backspace) => self.step(-1),
             Key::Named(NamedKey::ArrowDown) | Key::Character("j") => {
                 let wh = self.last_geo.map(|g| g.wh as f64).unwrap_or(0.0);
@@ -629,6 +659,7 @@ impl App {
         let mut frame = std::mem::take(&mut self.scaled);
         let geo = self.current().map(|d| (d.w, d.h)).map(|(iw, ih)| self.geometry(iw, ih, ww, wh));
         self.last_geo = geo;
+        let (vx, vy) = geo.map(|g| self.view_origin(&g)).unwrap_or_default();
 
         let Some(surface) = self.surface.as_mut() else { return };
         if surface.resize(nw, nh).is_err() {
@@ -648,11 +679,7 @@ impl App {
                     },
                     _ => (&d.px, 0),
                 };
-                let (vx, vy) = {
-                    let x = if g.sw <= ww { -(((ww - g.sw) / 2) as i64) } else { self.ox as i64 };
-                    let y = if g.sh <= wh { -(((wh - g.sh) / 2) as i64) } else { self.oy as i64 };
-                    (x, y)
-                };
+                let (vx, vy) = (vx as i64, vy as i64);
                 // 화면에 그릴 영역
                 let dx0 = (-vx).max(0) as usize;
                 let dy0 = (-vy).max(0) as usize;
@@ -711,7 +738,8 @@ impl App {
         } else if self.info {
             lines.push(self.src.display_name(self.cur));
             let loading = self.shown.as_ref().map(|(i, _)| *i) != Some(self.cur);
-            match self.shown.as_ref().map(|(_, r)| r.as_ref()) {
+            // 불러오는 중에는 이전 장의 크기가 새 파일명 옆에 보이지 않도록 생략
+            match self.shown.as_ref().filter(|_| !loading).map(|(_, r)| r.as_ref()) {
                 Some(Ok(d)) => {
                     let ext = source::ext_of(&self.src.entries[self.cur.min(n - 1)].name).to_uppercase();
                     let fmt = if d.format == ext || (d.format == "JPEG" && ext == "JPG") {
@@ -777,7 +805,7 @@ fn scale_for_mode(zoom: Zoom, iw: u32, ih: u32, ww: u32, wh: u32) -> f64 {
 }
 
 const HELP: &[&str] = &[
-    "→ / l / n        next   (Shift: +10)",
+    "→ / l / n        next (zoomed: scroll right first)  Shift: +10",
     "← / h / p / BS   previous",
     "Space / PgDn     scroll down, then next",
     "Shift+Space/PgUp scroll up, then previous",

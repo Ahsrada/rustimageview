@@ -54,6 +54,7 @@ impl Pic {
             let mut s = s.assume_init();
             s.n_threads = 1; // 메모리 절약: 정지 이미지는 단일 스레드로 충분
             s.max_frame_delay = 1;
+            s.frame_size_limit = crate::decode::MAX_PIXELS as u32;
             let mut ctx: Option<Dav1dContext> = None;
             if dav1d_open(NonNull::new(&mut ctx), NonNull::new(&mut s)).0 != 0 {
                 return Err("av1: open failed".into());
