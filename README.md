@@ -5,26 +5,25 @@
 - 실행 파일 하나로 동작 (설치할 라이브러리 없음)
 - 메모리 적게 사용: 현재 장 + 앞뒤 장만 메모리에 유지
 - 다음 장을 백그라운드에서 미리 불러와서 넘김이 빠름
-- Linux(Wayland/X11), Windows 지원
+- Windows 10 이상 (포터블, 설치 없음)
 
 ## 설치
 
-[Releases](https://github.com/Ahsrada/rustimageview/releases)에서 받아서 압축 풀고 실행.
+[Releases](https://github.com/Ahsrada/rustimageview/releases)에서 `lustimgview-<버전>-x86_64-windows.zip`을 받아 압축 풀고 `lustimgview.exe` 실행. exe에 파일을 끌어다 놓아도 됨.
+
+## 파일 연결 / 우클릭 메뉴
+
+창에서 우클릭하면 메뉴가 열림:
+
+- **정보 표시**: 좌측 하단 정보 켜기/끄기 (설정에 저장)
+- **압축파일 열기**: 탐색기에서 zip 안의 이미지를 열었을 때만 보임. 탐색기는 그 파일 하나만 임시 폴더에 풀어서 넘기기 때문에 한 장만 보임 → 이 메뉴를 누르면 다운로드/바탕화면/문서 폴더에서 원래 압축파일을 찾아 그 장부터 엶. 못 찾으면 파일 선택 창이 뜸
+- **환경설정**: 이 프로그램으로 열 확장자를 골라 연결 (현재 사용자 레지스트리 `HKCU\Software\Classes`, 관리자 권한 불필요). Windows에 다른 앱이 기본으로 지정돼 있으면 처음 열 때 앱 선택 창이 뜨거나 "기본 앱 설정"에서 바꿔야 함. exe를 옮겼으면 다시 "적용"
+
+## 빌드
+
+Linux에서 Windows용으로 크로스 빌드 (mingw-w64-gcc 필요):
 
 ```sh
-tar xzf lustimgview-0.3.0-x86_64-linux.tar.gz
-cp lustimgview-0.3.0-x86_64-linux/lustimgview ~/.local/bin/
-```
-
-Windows: `lustimgview-0.3.0-x86_64-windows.zip`을 받아 압축 풀고 `lustimgview.exe` 실행 (Windows 10 이상, 추가 설치 없음). 이미지 파일의 "연결 프로그램"으로 지정하거나 exe에 파일을 끌어다 놓아도 됨.
-
-직접 빌드:
-
-```sh
-cargo build --release
-# 결과: target/release/lustimgview
-
-# Linux에서 Windows용 빌드 (mingw-w64-gcc 필요)
 rustup target add x86_64-pc-windows-gnu
 cargo build --release --target x86_64-pc-windows-gnu
 ```
@@ -53,7 +52,7 @@ lustimgview 만화.cbz      # 압축파일 안 이미지
 | `[` `]` | 같은 폴더의 이전 / 다음 압축파일 |
 | `F` `F11` `Enter` | 전체화면 |
 | `.` | 애니메이션 재생 / 일시정지 |
-| `I` | 정보 표시 켜기/끄기 |
+| `I` | 정보 표시 켜기/끄기 (우클릭 메뉴에서도 가능) |
 | `?` `F1` | 도움말 |
 | `Q` `Esc` | 종료 (전체화면이면 Esc는 전체화면 해제) |
 
@@ -65,12 +64,17 @@ vim 키(`h` `j` `k` `l`, `g` `G`)와 `n` `p` `Backspace`도 그대로 동작함.
 
 ## 설정
 
-실행 파일과 같은 폴더의 `settings.json`에 저장됨 (포터블). 종료할 때의 창 크기를 기억함 (처음엔 1280×760).
+실행 파일과 같은 폴더의 `settings.json`에 저장됨 (포터블). 종료할 때의 창 크기, 위치, 최대화/전체화면 상태, 정보 표시 여부를 기억함 (처음엔 1280×760). 저장된 위치의 모니터가 없으면 위치는 무시함.
 
 ```json
 {
   "window_width": 1280,
-  "window_height": 760
+  "window_height": 760,
+  "window_x": 100,
+  "window_y": 80,
+  "maximized": false,
+  "fullscreen": false,
+  "show_info": true
 }
 ```
 

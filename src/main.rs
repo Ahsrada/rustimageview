@@ -7,6 +7,8 @@ mod dnd;
 mod font;
 mod settings;
 mod source;
+#[cfg(windows)]
+mod win;
 
 use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroU32;
@@ -280,6 +282,11 @@ struct App {
     #[cfg(all(unix, not(target_os = "macos")))]
     dnd: Option<dnd::Dnd>,
     status: Option<String>,
+    /// 최대화/전체화면이 아닐 때의 창 크기(논리)와 위치(물리) → 종료 시 저장
+    normal_size: (f64, f64),
+    normal_pos: Option<(i32, i32)>,
+    /// 탐색기가 압축파일 안 이미지를 임시 폴더에 풀어 넘긴 경우: (압축파일 이름, 압축파일 안 경로)
+    extracted: Option<(String, String)>,
 }
 
 impl App {
@@ -315,6 +322,9 @@ impl App {
             #[cfg(all(unix, not(target_os = "macos")))]
             dnd: None,
             status: None,
+            normal_size: (1280.0, 760.0),
+            normal_pos: None,
+            extracted: None,
         };
         app.open(path);
         app
@@ -335,7 +345,10 @@ impl App {
                 self.scroll_anim = None;
                 self.cur = start;
                 self.place = Some(Place::Top);
-                self.status = None;
+                self.extracted = explorer_extracted(&path);
+                self.status = self.extracted.as_ref().map(|(a, _)| {
+                    format!("탐색기가 {a} 안의 이 파일만 풀어서 넘김 — 우클릭 → 압축파일 열기로 전체 보기")
+                });
                 self.request();
                 self.update_title();
             }
@@ -594,10 +607,7 @@ impl App {
             Key::Character("2") => self.set_zoom(Zoom::FitWidth),
             Key::Character("3") => self.set_zoom(Zoom::Fit),
             Key::Character("f") | Key::Named(NamedKey::F11 | NamedKey::Enter) => self.toggle_fullscreen(),
-            Key::Character("i") => {
-                self.info = !self.info;
-                self.redraw();
-            }
+            Key::Character("i") => self.toggle_info(),
             Key::Character("?") | Key::Named(NamedKey::F1) => {
                 self.help = !self.help;
                 self.redraw();
@@ -620,6 +630,53 @@ impl App {
             }
             Key::Character("q") => el.exit(),
             _ => {}
+        }
+    }
+
+    fn toggle_info(&mut self) {
+        self.info = !self.info;
+        self.redraw();
+    }
+
+    #[cfg(windows)]
+    fn context_menu(&mut self) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Some(hwnd) = self.window.as_ref().and_then(|w| match w.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            _ => None,
+        }) else {
+            return;
+        };
+        let archive = self.extracted.as_ref().map(|(a, _)| a.clone());
+        match win::context_menu(hwnd, self.info, archive.as_deref()) {
+            Some(win::MenuCmd::ToggleInfo) => self.toggle_info(),
+            Some(win::MenuCmd::Preferences) => win::preferences(hwnd),
+            Some(win::MenuCmd::OpenArchive) => self.open_extracted(hwnd),
+            None => {}
+        }
+    }
+
+    /// 다른 OS는 메뉴 대신 정보 표시만 토글
+    #[cfg(not(windows))]
+    fn context_menu(&mut self) {
+        self.toggle_info();
+    }
+
+    /// 탐색기가 풀어준 파일의 원래 압축파일을 찾아(못 찾으면 직접 선택) 그 장부터 엶
+    #[cfg(windows)]
+    fn open_extracted(&mut self, hwnd: isize) {
+        let Some((name, rel)) = self.extracted.clone() else { return };
+        let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+        let roots: Vec<PathBuf> = home.iter().flat_map(|h| ["Downloads", "Desktop", "Documents"].map(|d| h.join(d))).collect();
+        let path = source::find_archive(&name, &rel, &roots)
+            .or_else(|| win::pick_archive(hwnd, &name, roots.first().map(|p| p.as_path())));
+        if let Some(p) = path {
+            self.open(p);
+            if let Some(i) = self.src.entries.iter().position(|e| e.name == rel) {
+                self.cur = i;
+                self.request();
+                self.update_title();
+            }
         }
     }
 
@@ -796,6 +853,21 @@ impl App {
     }
 }
 
+/// Windows 탐색기는 압축파일 안 이미지를 열 때 그 파일 하나만 %TEMP%\Temp1_<이름>.zip\<안 경로> 에
+/// 풀어서 넘긴다 (원래 압축파일 위치는 알 수 없음) → (압축파일 이름, 압축파일 안 경로)
+fn explorer_extracted(path: &std::path::Path) -> Option<(String, String)> {
+    let dir = path.ancestors().skip(1).find(|a| {
+        let Some(name) = a.file_name().and_then(|n| n.to_str()) else { return false };
+        let Some((num, archive)) = name.strip_prefix("Temp").and_then(|r| r.split_once('_')) else { return false };
+        !num.is_empty()
+            && num.bytes().all(|b| b.is_ascii_digit())
+            && ["zip", "cbz", "7z", "cb7", "tar", "cbt", "rar", "cbr"].contains(&source::ext_of(archive).as_str())
+    })?;
+    let archive = dir.file_name()?.to_str()?.split_once('_')?.1.to_string();
+    let rel = path.strip_prefix(dir).ok()?.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>();
+    Some((archive, rel.join("/")))
+}
+
 fn scale_for_mode(zoom: Zoom, iw: u32, ih: u32, ww: u32, wh: u32) -> f64 {
     let (fx, fy) = (ww as f64 / iw as f64, wh as f64 / ih as f64);
     match zoom {
@@ -876,9 +948,24 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         let cfg = settings::Settings::load();
-        let attrs = Window::default_attributes()
+        self.normal_size = (cfg.window_width, cfg.window_height);
+        self.info = cfg.show_info;
+        // 저장된 위치가 지금 연결된 모니터 안에 있을 때만 사용 (모니터를 뺀 경우 화면 밖에 뜨지 않게)
+        self.normal_pos = cfg.window_x.zip(cfg.window_y).filter(|&(x, y)| {
+            el.available_monitors().any(|m| {
+                let (p, s) = (m.position(), m.size());
+                let (cx, cy) = (x + 100, y + 20); // 제목줄 근처 한 점
+                cx >= p.x && cy >= p.y && cx < p.x + s.width as i32 && cy < p.y + s.height as i32
+            })
+        });
+        let mut attrs = Window::default_attributes()
             .with_title("lustimgview")
-            .with_inner_size(LogicalSize::new(cfg.window_width, cfg.window_height));
+            .with_inner_size(LogicalSize::new(cfg.window_width, cfg.window_height))
+            .with_maximized(cfg.maximized)
+            .with_fullscreen(cfg.fullscreen.then_some(Fullscreen::Borderless(None)));
+        if let Some((x, y)) = self.normal_pos {
+            attrs = attrs.with_position(PhysicalPosition::new(x, y));
+        }
         // 제목줄/작업표시줄 아이콘: exe에 넣은 리소스 1번 (build.rs)
         #[cfg(windows)]
         let attrs = {
@@ -933,10 +1020,16 @@ impl ApplicationHandler<UserEvent> for App {
     /// 종료 시 창 크기 저장 (전체화면이면 이전 값 유지)
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         let Some(w) = &self.window else { return };
-        if w.fullscreen().is_none() {
-            let size = w.inner_size().to_logical::<f64>(w.scale_factor());
-            settings::Settings { window_width: size.width, window_height: size.height }.save();
+        settings::Settings {
+            window_width: self.normal_size.0,
+            window_height: self.normal_size.1,
+            window_x: self.normal_pos.map(|p| p.0),
+            window_y: self.normal_pos.map(|p| p.1),
+            maximized: w.is_maximized(),
+            fullscreen: w.fullscreen().is_some(),
+            show_info: self.info,
         }
+        .save();
     }
 
     fn user_event(&mut self, _el: &ActiveEventLoop, ev: UserEvent) {
@@ -968,7 +1061,22 @@ impl ApplicationHandler<UserEvent> for App {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => self.draw(),
-            WindowEvent::Resized(_) => self.redraw(),
+            WindowEvent::Resized(size) => {
+                if let Some(w) = self.window.as_ref().filter(|w| !w.is_maximized() && w.fullscreen().is_none()) {
+                    let l = size.to_logical::<f64>(w.scale_factor());
+                    self.normal_size = (l.width, l.height);
+                }
+                self.redraw();
+            }
+            WindowEvent::Moved(p) => {
+                if self.window.as_ref().is_some_and(|w| !w.is_maximized() && w.fullscreen().is_none()) {
+                    self.normal_pos = Some((p.x, p.y));
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
+                self.drag = None;
+                self.context_menu();
+            }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => self.key(el, event),
             WindowEvent::DroppedFile(p) => self.open(p),
@@ -1025,6 +1133,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
+
+    #[test]
+    fn explorer_extract() {
+        let p = std::path::Path::new("/tmp/Temp1_만화 01.zip/ch1/001.jpg");
+        assert_eq!(super::explorer_extracted(p), Some(("만화 01.zip".into(), "ch1/001.jpg".into())));
+        assert!(super::explorer_extracted("/home/a/Temp_x.zip/1.jpg".as_ref()).is_none());
+        assert!(super::explorer_extracted("/home/a/Temp12_x.txt/1.jpg".as_ref()).is_none());
+        assert!(super::explorer_extracted("/home/a/pics/1.jpg".as_ref()).is_none());
+    }
 
     /// 수동 점검용: PROBE=<경로> cargo test --release probe -- --ignored --nocapture
     #[test]

@@ -22,7 +22,7 @@ lustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 ## 커밋 / 릴리스
 
 - 커밋 메시지, PR, 릴리스 노트에 AI 작성 표시를 넣지 않음: `Co-Authored-By: Claude ...` 같은 공동 작성자 줄, "Generated with Claude Code" 문구 모두 금지. 작성자는 저장소 주인만.
-- 릴리스: 버전은 `Cargo.toml` + README의 다운로드 파일명을 같이 올림. Linux `tar.gz`와 Windows `zip`(exe + LICENSE + README)을 첨부.
+- 릴리스: Windows만 배포 (Linux 빌드는 배포 안 함, 단 `cargo test`는 Linux에서 돌리므로 컴파일은 유지). `Cargo.toml` 버전을 올리고 Windows `zip`(exe + LICENSE + README)을 첨부.
 
 ## 구조
 
@@ -33,6 +33,7 @@ lustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 | `src/decode.rs` | 바이트 → 화면 픽셀(`u32` 0x00RRGGBB) 디코딩, 애니메이션 판별/프레임 순회 |
 | `src/dnd.rs` | Wayland 드래그앤드롭 (winit 0.30이 Wayland DnD 미지원 → winit의 wl_display를 공유해 별도 큐로 wl_data_device 처리). 다른 OS는 winit `DroppedFile` |
 | `src/avif.rs` | AVIF: avif-parse(컨테이너) + rav1d(AV1, asm 없이 순수 Rust) + YUV→RGB |
+| `src/win.rs` | Windows 전용: 우클릭 메뉴(TrackPopupMenu), 환경설정 대화상자(rc의 DIALOG 100)와 파일 연결 레지스트리(HKCU), 압축파일 선택 창. windows-sys 0.52(winit과 같은 버전) |
 | `src/settings.rs` | exe 옆 `settings.json` 읽기/쓰기 (숫자 값만 읽는 최소 파서, serde 없음) |
 | `src/font.rs` | 오버레이 글자 렌더링 (ab_glyph, 시스템 폰트 지연 로드) |
 
@@ -57,7 +58,7 @@ lustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 ## 아이콘
 
 - `assets/icons/gen.py`가 SVG를 만들고 rsvg-convert로 PNG를 뽑아 PNG 기반 ICO를 직접 씀 (BMP ICO는 개당 ~370KB라 exe가 7MB 커짐). 결과물(`assets/icons/out/`)은 커밋되어 있어 빌드에 rsvg가 필요 없음.
-- `build.rs` + `assets/lustimgview.rc`(embed-resource, 빌드 전용)로 Windows exe에만 포함. 1 = 앱 아이콘, 2부터 포맷 아이콘 (rc 파일의 순서 = 파일 연결 시 아이콘 인덱스).
+- `build.rs` + `assets/lustimgview.rc`(embed-resource, 빌드 전용)로 Windows exe에만 포함. 1 = 앱 아이콘, 2부터 포맷 아이콘 = `source::ASSOC_GROUPS` 순서 (파일 연결의 DefaultIcon이 `exe,-<ID>`로 참조). rc에는 환경설정 대화상자(100)도 있음, 체크박스 ID 1000+i도 같은 순서 → `assoc_groups_match_rc` 테스트가 확인.
 - 디자인: 앱 = 보라 그라데이션 + 사진 프레임(Rust 주황 해) + `R'Img`, 16~32px는 글자 없는 버전. 포맷 = 직사각형 프레임 안 확장자명, 만화 압축파일(cbz/cb7/cbt)은 Rust 주황.
 
 ## 빌드 / 확인

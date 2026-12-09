@@ -1,6 +1,6 @@
 [package]
 name = "lustimgview"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 
 [dependencies]
@@ -20,6 +20,19 @@ rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "
 avif-parse = "2"
 chardetng = "0.1"
 encoding_rs = "0.8"
+
+# Windows 우클릭 메뉴/환경설정/파일 연결 (winit이 이미 쓰는 버전, 추가 컴파일 거의 없음)
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [build-dependencies]
 # Windows exe에 아이콘 리소스 포함 (빌드 시에만 사용, 실행 파일 의존성 아님)

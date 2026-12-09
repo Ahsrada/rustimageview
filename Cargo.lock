@@ -1305,7 +1305,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lustimgview"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ab_glyph",
  "avif-parse",
@@ -1324,6 +1324,7 @@ dependencies = [
  "tar",
  "wayland-backend",
  "wayland-client",
+ "windows-sys 0.52.0",
  "winit",
  "zip",
 ]
