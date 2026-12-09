@@ -375,17 +375,23 @@ fn unregister(ext: &str) {
 /// 환경설정 대화상자 (assets/lustimgview.rc의 100번)
 const ID_WHEEL_ZOOM: i32 = 910;
 const ID_WHEEL_NAV: i32 = 911;
+const ID_RESET_ZOOM: i32 = 912;
 
-/// 환경설정 대화상자. 적용하면 새 "휠 = 확대/축소" 값을, 취소하면 None
-pub fn preferences(hwnd: HWND, wheel_zoom: bool) -> Option<bool> {
-    let selected = if wheel_zoom { ID_WHEEL_ZOOM } else { ID_WHEEL_NAV };
+fn pack_view_options(wheel_zoom: bool, reset_zoom: bool) -> isize {
+    wheel_zoom as isize | ((reset_zoom as isize) << 1)
+}
+
+fn unpack_view_options(options: isize) -> (bool, bool) {
+    (options & 1 != 0, options & 2 != 0)
+}
+
+/// 환경설정 대화상자. 적용하면 (휠 확대, 장 이동 시 줌 초기화), 취소하면 None.
+pub fn preferences(hwnd: HWND, wheel_zoom: bool, reset_zoom: bool) -> Option<(bool, bool)> {
+    let selected = pack_view_options(wheel_zoom, reset_zoom);
     // SAFETY: 인스턴스 0은 현재 exe에 포함된 리소스를 사용함
-    let r = unsafe { DialogBoxParamW(0, 100 as _, hwnd, Some(dlg_proc), selected as LPARAM) };
-    match r as i32 {
-        ID_WHEEL_ZOOM => Some(true),
-        ID_WHEEL_NAV => Some(false),
-        _ => None,
-    }
+    let r = unsafe { DialogBoxParamW(0, 100 as _, hwnd, Some(dlg_proc), selected) };
+    // 0은 취소, -1은 대화상자 생성 실패.
+    (1..=4).contains(&r).then(|| unpack_view_options(r - 1))
 }
 
 unsafe extern "system" fn dlg_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
@@ -399,18 +405,23 @@ unsafe extern "system" fn dlg_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
     match msg {
         WM_INITDIALOG => {
             set_all(&|i| is_registered(ASSOC_GROUPS[i].1[0]));
+            let (wheel_zoom, reset_zoom) = unpack_view_options(lp);
             // SAFETY: h는 이 대화상자
-            unsafe { CheckDlgButton(h, lp as i32, BST_CHECKED) };
+            unsafe {
+                CheckDlgButton(h, if wheel_zoom { ID_WHEEL_ZOOM } else { ID_WHEEL_NAV }, BST_CHECKED);
+                CheckDlgButton(h, ID_RESET_ZOOM, if reset_zoom { BST_CHECKED } else { BST_UNCHECKED });
+            }
             1
         }
         WM_COMMAND => {
             match (wp & 0xFFFF) as i32 {
                 1 => {
                     // SAFETY: h는 이 대화상자
-                    let zoom = unsafe { IsDlgButtonChecked(h, ID_WHEEL_ZOOM) } == BST_CHECKED;
+                    let wheel_zoom = unsafe { IsDlgButtonChecked(h, ID_WHEEL_ZOOM) } == BST_CHECKED;
+                    let reset_zoom = unsafe { IsDlgButtonChecked(h, ID_RESET_ZOOM) } == BST_CHECKED;
                     apply(h);
                     // SAFETY: 모달 대화상자 종료
-                    unsafe { EndDialog(h, if zoom { ID_WHEEL_ZOOM } else { ID_WHEEL_NAV } as isize) };
+                    unsafe { EndDialog(h, 1 + pack_view_options(wheel_zoom, reset_zoom)) };
                 }
                 2 => unsafe {
                     EndDialog(h, 0);

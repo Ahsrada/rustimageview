@@ -14,6 +14,7 @@ pub struct Settings {
     pub show_info: bool,
     /// true: 휠 = 확대/축소, Ctrl+휠 = 이동 / false: 반대
     pub wheel_zoom: bool,
+    pub reset_zoom_on_navigation: bool,
 }
 
 impl Default for Settings {
@@ -27,6 +28,7 @@ impl Default for Settings {
             fullscreen: false,
             show_info: true,
             wheel_zoom: true,
+            reset_zoom_on_navigation: false,
         }
     }
 }
@@ -37,39 +39,48 @@ fn path() -> Option<PathBuf> {
 
 impl Settings {
     pub fn load() -> Self {
+        path().and_then(|p| std::fs::read_to_string(p).ok())
+            .as_deref().map(Self::from_json).unwrap_or_default()
+    }
+
+    fn from_json(s: &str) -> Self {
         let d = Settings::default();
-        let Some(s) = path().and_then(|p| std::fs::read_to_string(p).ok()) else { return d };
         let size = |v: Option<f64>, def: f64| v.filter(|v| (100.0..=20000.0).contains(v)).unwrap_or(def);
         Settings {
-            window_width: size(num(&s, "window_width"), d.window_width),
-            window_height: size(num(&s, "window_height"), d.window_height),
-            window_x: num(&s, "window_x").map(|v| v as i32),
-            window_y: num(&s, "window_y").map(|v| v as i32),
-            maximized: flag(&s, "maximized").unwrap_or(false),
-            fullscreen: flag(&s, "fullscreen").unwrap_or(false),
-            show_info: flag(&s, "show_info").unwrap_or(true),
-            wheel_zoom: flag(&s, "wheel_zoom").unwrap_or(true),
+            window_width: size(num(s, "window_width"), d.window_width),
+            window_height: size(num(s, "window_height"), d.window_height),
+            window_x: num(s, "window_x").map(|v| v as i32),
+            window_y: num(s, "window_y").map(|v| v as i32),
+            maximized: flag(s, "maximized").unwrap_or(false),
+            fullscreen: flag(s, "fullscreen").unwrap_or(false),
+            show_info: flag(s, "show_info").unwrap_or(true),
+            wheel_zoom: flag(s, "wheel_zoom").unwrap_or(true),
+            reset_zoom_on_navigation: flag(s, "reset_zoom_on_navigation").unwrap_or(d.reset_zoom_on_navigation),
         }
     }
 
     /// 쓰기 실패(읽기 전용 폴더 등)는 무시: 다음 실행에 기본값을 쓸 뿐
     pub fn save(&self) {
+        if let Some(p) = path() {
+            let _ = std::fs::write(p, self.to_json());
+        }
+    }
+
+    fn to_json(&self) -> String {
         let pos = match (self.window_x, self.window_y) {
             (Some(x), Some(y)) => format!("  \"window_x\": {x},\n  \"window_y\": {y},\n"),
             _ => String::new(),
         };
-        let json = format!(
-            "{{\n  \"window_width\": {},\n  \"window_height\": {},\n{pos}  \"maximized\": {},\n  \"fullscreen\": {},\n  \"show_info\": {},\n  \"wheel_zoom\": {}\n}}\n",
+        format!(
+            "{{\n  \"window_width\": {},\n  \"window_height\": {},\n{pos}  \"maximized\": {},\n  \"fullscreen\": {},\n  \"show_info\": {},\n  \"wheel_zoom\": {},\n  \"reset_zoom_on_navigation\": {}\n}}\n",
             self.window_width.round(),
             self.window_height.round(),
             self.maximized,
             self.fullscreen,
             self.show_info,
-            self.wheel_zoom
-        );
-        if let Some(p) = path() {
-            let _ = std::fs::write(p, json);
-        }
+            self.wheel_zoom,
+            self.reset_zoom_on_navigation,
+        )
     }
 }
 
@@ -98,6 +109,19 @@ fn flag(s: &str, key: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn navigation_zoom_defaults_to_keep_and_round_trips() {
+        use super::Settings;
+
+        assert!(!Settings::from_json(r#"{"wheel_zoom":false}"#).reset_zoom_on_navigation);
+        for reset_zoom_on_navigation in [false, true] {
+            let saved = Settings { reset_zoom_on_navigation, wheel_zoom: false, ..Settings::default() };
+            let loaded = Settings::from_json(&saved.to_json());
+            assert_eq!(loaded.reset_zoom_on_navigation, reset_zoom_on_navigation);
+            assert!(!loaded.wheel_zoom);
+        }
+    }
+
     #[test]
     fn parse() {
         let s = "{\n  \"window_width\": 1600,\n  \"window_height\" :900.5, \"window_x\": -1920, \"maximized\": true }";

@@ -24,7 +24,7 @@
 20 ICON "icons/out/cbt.ico"
 
 // Preferences dialog. Checkbox IDs 1000.. follow ASSOC_GROUPS order in src/source.rs.
-100 DIALOGEX 0, 0, 268, 250
+100 DIALOGEX 0, 0, 268, 271
 STYLE DS_MODALFRAME | DS_CENTER | DS_SHELLFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "lustimgview 환경설정"
 FONT 9, "Segoe UI"
@@ -53,9 +53,10 @@ BEGIN
     LTEXT "마우스 휠:", -1, 10, 176, 248, 10
     AUTORADIOBUTTON "휠 = 확대/축소,  Ctrl+휠 = 이동", 910, 12, 188, 248, 11, WS_GROUP | WS_TABSTOP
     AUTORADIOBUTTON "휠 = 이동,  Ctrl+휠 = 확대/축소", 911, 12, 200, 248, 11
-    PUSHBUTTON "모두 선택", 900, 10, 224, 48, 14, WS_GROUP
-    PUSHBUTTON "모두 해제", 901, 62, 224, 48, 14
-    PUSHBUTTON "기본 앱 설정", 902, 114, 224, 54, 14
-    DEFPUSHBUTTON "적용", 1, 172, 224, 42, 14
-    PUSHBUTTON "취소", 2, 218, 224, 42, 14
+    AUTOCHECKBOX "장 이동 시 창에 맞춤으로 초기화", 912, 12, 222, 248, 11, WS_GROUP | WS_TABSTOP
+    PUSHBUTTON "모두 선택", 900, 10, 245, 48, 14, WS_GROUP
+    PUSHBUTTON "모두 해제", 901, 62, 245, 48, 14
+    PUSHBUTTON "기본 앱 설정", 902, 114, 245, 54, 14
+    DEFPUSHBUTTON "적용", 1, 172, 245, 42, 14
+    PUSHBUTTON "취소", 2, 218, 245, 42, 14
 END

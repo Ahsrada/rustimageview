@@ -319,6 +319,7 @@ struct App {
     normal_pos: Option<(i32, i32)>,
     /// 설정: true면 휠 = 확대/축소, Ctrl+휠 = 이동
     wheel_zoom: bool,
+    reset_zoom_on_navigation: bool,
 }
 
 impl App {
@@ -358,6 +359,7 @@ impl App {
             normal_size: (1280.0, 760.0),
             normal_pos: None,
             wheel_zoom: true,
+            reset_zoom_on_navigation: false,
         };
         app.open(path);
         app
@@ -375,6 +377,7 @@ impl App {
     }
 
     fn reload_source(&mut self, start: usize) {
+        self.finish_zoom();
         self.generation += 1;
         self.loader = None; // 이전 인덱스로 요청한 작업은 더 이상 사용하지 않음
         self.loader = Some(Loader::new(self.src.clone(), self.generation, self.proxy.clone()));
@@ -383,7 +386,6 @@ impl App {
         self.anim = None;
         self.scaled = None;
         self.last_geo = None;
-        self.zoom_anim = None;
         self.scroll_anim = None;
         self.last_click = None;
         self.cur = start;
@@ -799,8 +801,11 @@ impl App {
             Some(Cut) => self.cut_image(hwnd),
             Some(Recycle) => self.delete_image(hwnd, false),
             Some(Preferences) => {
-                if let Some(z) = win::preferences(hwnd, self.wheel_zoom) {
-                    self.wheel_zoom = z;
+                if let Some((wheel_zoom, reset_zoom)) =
+                    win::preferences(hwnd, self.wheel_zoom, self.reset_zoom_on_navigation)
+                {
+                    self.wheel_zoom = wheel_zoom;
+                    self.reset_zoom_on_navigation = reset_zoom;
                 }
             }
             None => {}
@@ -833,6 +838,11 @@ impl App {
                 self.anim = img.as_ref().as_ref().ok().and_then(|d| d.anim.as_ref()).map(Player::start);
                 self.shown = Some((self.cur, img));
                 if let Some(p) = self.place.take() {
+                    // 새 장이 표시될 때 적용해야 로딩 중인 이전 장의 배율이 바뀌지 않음.
+                    if self.reset_zoom_on_navigation {
+                        self.zoom = Zoom::Fit;
+                        self.zoom_anim = None;
+                    }
                     self.ox = 0.0;
                     self.oy = match p {
                         Place::Top => 0.0,
@@ -1080,6 +1090,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.normal_size = (cfg.window_width, cfg.window_height);
         self.info = cfg.show_info;
         self.wheel_zoom = cfg.wheel_zoom;
+        self.reset_zoom_on_navigation = cfg.reset_zoom_on_navigation;
         // 저장된 위치가 지금 연결된 모니터 안에 있을 때만 사용 (모니터를 뺀 경우 화면 밖에 뜨지 않게)
         self.normal_pos = cfg.window_x.zip(cfg.window_y).filter(|&(x, y)| {
             el.available_monitors().any(|m| {
@@ -1159,6 +1170,7 @@ impl ApplicationHandler<UserEvent> for App {
             fullscreen: w.fullscreen().is_some(),
             show_info: self.info,
             wheel_zoom: self.wheel_zoom,
+            reset_zoom_on_navigation: self.reset_zoom_on_navigation,
         }
         .save();
     }
