@@ -25,6 +25,8 @@ use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, Window
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::HWND;
 
 use decode::{BG, Decoded};
 use source::Source;
@@ -193,6 +195,10 @@ impl Player {
             }
         }
     }
+
+    fn pixels(&self, count: usize) -> Option<(&[u32], u64)> {
+        self.frame.as_deref().filter(|px| px.len() == count).map(|px| (px, self.serial))
+    }
 }
 
 // ───────────────────────── 뷰어 ─────────────────────────
@@ -360,26 +366,31 @@ impl App {
     fn open(&mut self, path: PathBuf) {
         match Source::open(&path) {
             Ok((src, start)) => {
-                self.generation += 1;
-                self.loader = None; // 이전 로더 정지
-                self.loader = Some(Loader::new(src.clone(), self.generation, self.proxy.clone()));
                 self.src = src;
-                self.cache.clear();
-                self.shown = None;
-                self.anim = None;
-                self.scaled = None;
-                self.zoom_anim = None;
-                self.scroll_anim = None;
-                self.last_click = None;
-                self.cur = start;
-                self.place = Some(Place::Top);
-                self.status = None;
-                self.request();
-                self.update_title();
+                self.reload_source(start);
             }
             Err(e) => self.status = Some(format!("{}: {e}", path.display())),
         }
         self.redraw();
+    }
+
+    fn reload_source(&mut self, start: usize) {
+        self.generation += 1;
+        self.loader = None; // 이전 인덱스로 요청한 작업은 더 이상 사용하지 않음
+        self.loader = Some(Loader::new(self.src.clone(), self.generation, self.proxy.clone()));
+        self.cache.clear();
+        self.shown = None;
+        self.anim = None;
+        self.scaled = None;
+        self.last_geo = None;
+        self.zoom_anim = None;
+        self.scroll_anim = None;
+        self.last_click = None;
+        self.cur = start;
+        self.place = Some(Place::Top);
+        self.status = None;
+        self.request();
+        self.update_title();
     }
 
     fn request(&mut self) {
@@ -625,6 +636,24 @@ impl App {
         let shift = self.mods.shift_key();
         let jump = if shift { 10 } else { 1 };
         match ev.logical_key.as_ref() {
+            #[cfg(windows)]
+            Key::Character("c" | "C") if self.mods.control_key() && !self.mods.alt_key() && !ev.repeat => {
+                if let Some(hwnd) = self.hwnd() {
+                    self.copy_image(hwnd);
+                }
+            }
+            #[cfg(windows)]
+            Key::Character("x" | "X") if self.mods.control_key() && !self.mods.alt_key() && !ev.repeat => {
+                if let Some(hwnd) = self.hwnd() {
+                    self.cut_image(hwnd);
+                }
+            }
+            #[cfg(windows)]
+            Key::Named(NamedKey::Delete) if !self.mods.control_key() && !self.mods.alt_key() && !ev.repeat => {
+                if let Some(hwnd) = self.hwnd() {
+                    self.delete_image(hwnd, shift);
+                }
+            }
             // 그림이 창보다 크면 방향키/WASD로 이동, 가로는 끝에 닿으면 장 넘김
             Key::Named(NamedKey::ArrowRight) | Key::Character("d" | "D" | "l" | "n" | "L" | "N") => self.side(jump),
             Key::Named(NamedKey::ArrowLeft) | Key::Character("a" | "A" | "h" | "p" | "H" | "P") => self.side(-jump),
@@ -649,17 +678,8 @@ impl App {
             Key::Character("3") => self.set_zoom(Zoom::Fit),
             Key::Character("f") | Key::Named(NamedKey::F11 | NamedKey::Enter) => self.toggle_fullscreen(),
             Key::Character("i") => self.toggle_info(),
-            Key::Character("?") | Key::Named(NamedKey::F1) => {
-                self.help = !self.help;
-                self.redraw();
-            }
-            Key::Character(".") => {
-                if let Some(p) = &mut self.anim {
-                    p.paused = !p.paused;
-                    p.deadline = Instant::now();
-                    self.redraw();
-                }
-            }
+            Key::Character("?") | Key::Named(NamedKey::F1) => self.toggle_help(),
+            Key::Character(".") => self.toggle_playback(),
             Key::Character("]") => self.sibling(1),
             Key::Character("[") => self.sibling(-1),
             Key::Named(NamedKey::Escape) => {
@@ -679,18 +699,106 @@ impl App {
         self.redraw();
     }
 
+    fn toggle_help(&mut self) {
+        self.help = !self.help;
+        self.redraw();
+    }
+
+    fn toggle_playback(&mut self) {
+        if let Some(p) = &mut self.anim {
+            p.paused = !p.paused;
+            p.deadline = Instant::now();
+            self.redraw();
+        }
+    }
+
+    #[cfg(windows)]
+    fn hwnd(&self) -> Option<HWND> {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let RawWindowHandle::Win32(h) = self.window.as_ref()?.window_handle().ok()?.as_raw() else { return None };
+        Some(h.hwnd.get())
+    }
+
+    #[cfg(windows)]
+    fn active_image(&self) -> Option<&Decoded> {
+        // 장을 넘겨 불러오는 중에는 이전 장과 요청한 장을 혼동하지 않도록 함.
+        let (i, img) = self.shown.as_ref()?;
+        if *i != self.cur {
+            return None;
+        }
+        img.as_ref().as_ref().ok()
+    }
+
+    #[cfg(windows)]
+    fn active_file(&self) -> Option<PathBuf> {
+        self.active_image()?;
+        self.src.entry_path(self.cur).filter(|p| win::editable_file(p))
+    }
+
+    #[cfg(windows)]
+    fn copy_image(&mut self, hwnd: HWND) {
+        let Some(d) = self.active_image() else { return };
+        let (px, _) = self.anim.as_ref().and_then(|p| p.pixels(d.px.len())).unwrap_or((&d.px, 0));
+        let result = win::copy_image(hwnd, d, px, self.active_file().as_deref());
+        self.clipboard_result(result);
+    }
+
+    #[cfg(windows)]
+    fn cut_image(&mut self, hwnd: HWND) {
+        let Some(path) = self.active_file() else { return };
+        self.clipboard_result(win::cut_file(hwnd, &path));
+    }
+
+    #[cfg(windows)]
+    fn clipboard_result(&mut self, result: std::io::Result<()>) {
+        self.status = result.err().map(|e| format!("클립보드: {e}"));
+        self.redraw();
+    }
+
+    #[cfg(windows)]
+    fn delete_image(&mut self, hwnd: HWND, permanent: bool) {
+        let Some(path) = self.active_file() else { return };
+        match win::delete_file(hwnd, &path, permanent) {
+            Ok(true) => {
+                self.src.entries.remove(self.cur);
+                self.reload_source(self.cur.min(self.src.len().saturating_sub(1)));
+            }
+            Ok(false) => return,
+            Err(e) => self.status = Some(format!("{}: {e}", path.display())),
+        }
+        self.redraw();
+    }
+
     #[cfg(windows)]
     fn context_menu(&mut self) {
-        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let Some(hwnd) = self.window.as_ref().and_then(|w| match w.window_handle().ok()?.as_raw() {
-            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
-            _ => None,
-        }) else {
-            return;
+        use win::MenuCmd::*;
+        let Some(hwnd) = self.hwnd() else { return };
+        let state = win::MenuState {
+            zoom: self.zoom_anim.as_ref().map_or(self.zoom, |z| z.end_mode),
+            info: self.info,
+            help: self.help,
+            fullscreen: self.window.as_ref().is_some_and(|w| w.fullscreen().is_some()),
+            paused: self.anim.as_ref().map(|p| p.paused),
+            image: self.active_image().is_some(),
+            editable: self.active_file().is_some(),
+            multiple: self.src.len() > 1,
+            archive: self.src.kind != source::Kind::Dir,
         };
-        match win::context_menu(hwnd, self.info) {
-            Some(win::MenuCmd::ToggleInfo) => self.toggle_info(),
-            Some(win::MenuCmd::Preferences) => {
+        match win::context_menu(hwnd, state) {
+            Some(View(z)) => self.set_zoom(z),
+            Some(ZoomBy(f)) => self.zoom_by(f, None),
+            Some(First) => self.go(0, Place::Top),
+            Some(Last) => self.go(self.src.len() as isize - 1, Place::Top),
+            Some(Step(d)) => self.step(d),
+            Some(Archive(d)) => self.sibling(d),
+            Some(Fullscreen) => self.toggle_fullscreen(),
+            Some(Playback) => self.toggle_playback(),
+            Some(Help) => self.toggle_help(),
+            Some(ToggleInfo) => self.toggle_info(),
+            Some(Copy) => self.copy_image(hwnd),
+            Some(Cut) => self.cut_image(hwnd),
+            Some(Recycle) => self.delete_image(hwnd, false),
+            Some(Preferences) => {
                 if let Some(z) = win::preferences(hwnd, self.wheel_zoom) {
                     self.wheel_zoom = z;
                 }
@@ -757,8 +865,7 @@ impl App {
             if let Ok(d) = img.as_ref() {
                 // 애니메이션이면 현재 프레임, 아니면 첫(유일한) 프레임
                 let (px, serial) = self.anim.as_ref()
-                    .and_then(|p| p.frame.as_deref().map(|f| (f, p.serial)))
-                    .filter(|(f, _)| f.len() == d.px.len())
+                    .and_then(|p| p.pixels(d.px.len()))
                     .unwrap_or((&d.px, 0));
                 let (vx, vy) = (vx as i64, vy as i64);
                 // 화면에 그릴 영역
@@ -909,6 +1016,10 @@ const HELP: &[&str] = &[
     "F / F11 / Enter  fullscreen",
     ".                play / pause animation",
     "I                info overlay",
+    #[cfg(windows)]
+    "Ctrl+C / Ctrl+X  copy image / cut file",
+    #[cfg(windows)]
+    "Del / Shift+Del  recycle / permanently delete",
     "Q / Esc          quit",
 ];
 

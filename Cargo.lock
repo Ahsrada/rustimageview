@@ -1245,7 +1245,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lustimgview"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "ab_glyph",
  "avif-parse",
@@ -1265,6 +1265,7 @@ dependencies = [
  "wayland-client",
  "windows-sys 0.52.0",
  "winit",
+ "winsafe",
  "zip",
 ]
 
@@ -3046,6 +3047,12 @@ dependencies = [
  "cfg-if",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "winsafe"
+version = "0.0.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ef0ffc427f045c0cc9ebffd6f4f91153dcd2a1547b5c3c29ee3f541e16e95c6"
 
 [[package]]
 name = "x11-dl"

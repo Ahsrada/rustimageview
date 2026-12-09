@@ -128,6 +128,19 @@ impl Source {
         self.entries.len()
     }
 
+    #[cfg(any(windows, test))]
+    pub fn entry_path(&self, i: usize) -> Option<PathBuf> {
+        if self.kind != Kind::Dir {
+            return None;
+        }
+        let name = &self.entries.get(i)?.name;
+        let mut components = Path::new(name).components();
+        match (components.next(), components.next()) {
+            (Some(std::path::Component::Normal(name)), None) => Some(self.path.join(name)),
+            _ => None,
+        }
+    }
+
     pub fn container_name(&self) -> String {
         self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
@@ -473,6 +486,7 @@ mod tests {
         ];
         for (file, want) in cases {
             let (src, _) = Source::open(&dir.join(file)).unwrap();
+            assert!(src.entry_path(0).is_none(), "{file}");
             let names: Vec<&str> = src.entries.iter().map(|e| e.name.as_str()).collect();
             assert_eq!(names, want.iter().map(|w| w.0).collect::<Vec<_>>(), "{file}");
             let mut r = Reader::new(src);
@@ -480,6 +494,18 @@ mod tests {
                 assert_eq!(r.read(i).unwrap(), want[i].1.as_bytes(), "{file} #{i}");
             }
         }
+    }
+
+    #[test]
+    fn entry_path_only_accepts_file_names() {
+        let src = Source {
+            kind: Kind::Dir,
+            path: PathBuf::from("images"),
+            entries: ["photo.png", "../photo.png", "sub/photo.png", ""].into_iter()
+                .map(|name| Entry::named(name.into())).collect(),
+        };
+        assert_eq!(src.entry_path(0), Some(src.path.join("photo.png")));
+        assert!((1..=4).all(|i| src.entry_path(i).is_none()));
     }
 
     /// 연결 묶음의 확장자는 모두 지원 확장자이고, rc 대화상자 체크박스 순서와 일치해야 함

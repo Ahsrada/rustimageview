@@ -1,21 +1,35 @@
-//! Windows 전용: 우클릭 메뉴, 환경설정 대화상자(파일 연결).
-//! 모두 Win32 기본 컨트롤(windows-sys, winit이 이미 쓰는 0.52)만 사용.
+//! Windows 우클릭 메뉴, 클립보드, 휴지통 및 환경설정.
 
+use std::ffi::OsString;
+use std::io;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL, HWND, LPARAM, POINT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::Ole::{CF_DIB, CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_MOVE};
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW,
 };
 use windows_sys::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED, CheckDlgButton, IsDlgButtonChecked};
-use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellExecuteW};
+use windows_sys::Win32::UI::Shell::{
+    CFSTR_PREFERREDDROPEFFECT, DROPFILES, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify,
+    ShellExecuteW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, DialogBoxParamW, EndDialog, GetCursorPos, MB_ICONINFORMATION, MB_OK,
-    MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MessageBoxW, SW_SHOWNORMAL, SetForegroundWindow,
+    IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+    MessageBoxW, SW_SHOWNORMAL, SetForegroundWindow,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_COMMAND, WM_INITDIALOG,
 };
 
 use crate::source::ASSOC_GROUPS;
+use crate::{Zoom, decode::Decoded};
 
 fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -23,30 +37,272 @@ fn w(s: &str) -> Vec<u16> {
 
 // ───────────── 우클릭 메뉴 ─────────────
 
+#[derive(Clone, Copy)]
 pub enum MenuCmd {
+    View(Zoom),
+    ZoomBy(f64),
+    First,
+    Last,
+    Step(isize),
+    Archive(isize),
+    Fullscreen,
+    Playback,
+    Help,
     ToggleInfo,
+    Copy,
+    Cut,
+    Recycle,
     Preferences,
 }
 
+pub struct MenuState {
+    pub zoom: Zoom,
+    pub info: bool,
+    pub help: bool,
+    pub fullscreen: bool,
+    pub paused: Option<bool>,
+    pub image: bool,
+    pub editable: bool,
+    pub multiple: bool,
+    pub archive: bool,
+}
+
 /// 커서 위치에 메뉴를 띄우고 고른 항목을 돌려줌
-pub fn context_menu(hwnd: HWND, info: bool) -> Option<MenuCmd> {
+pub fn context_menu(hwnd: HWND, state: MenuState) -> Option<MenuCmd> {
+    use MenuCmd::*;
+    let enabled = |on| if on { 0 } else { MF_GRAYED };
+    let checked = |on| if on { MF_CHECKED } else { 0 };
+    let orig = Zoom::Manual(1.0);
+    let fullscreen = if state.fullscreen { "전체화면 해제\tF11" } else { "전체화면\tF11" };
+    let playback = if state.paused == Some(true) { "애니메이션 재생\t." } else { "애니메이션 일시정지\t." };
+    let items = [
+        Some((View(orig), "원본 크기\t1", checked(state.zoom == orig))),
+        Some((View(Zoom::FitWidth), "너비에 맞춤\t2", checked(state.zoom == Zoom::FitWidth))),
+        Some((View(Zoom::Fit), "창에 맞춤\t3", checked(state.zoom == Zoom::Fit))),
+        Some((ZoomBy(1.25), "확대\t+", enabled(state.image))),
+        Some((ZoomBy(0.8), "축소\t-", enabled(state.image))),
+        None,
+        Some((First, "처음 장\tHome", enabled(state.multiple))),
+        Some((Step(-1), "이전 장\t←", enabled(state.multiple))),
+        Some((Step(1), "다음 장\t→", enabled(state.multiple))),
+        Some((Last, "마지막 장\tEnd", enabled(state.multiple))),
+        Some((Archive(-1), "이전 압축파일\t[", enabled(state.archive))),
+        Some((Archive(1), "다음 압축파일\t]", enabled(state.archive))),
+        None,
+        Some((Copy, "이미지 복사\tCtrl+C", enabled(state.image))),
+        Some((Cut, "파일 잘라내기\tCtrl+X", enabled(state.editable))),
+        Some((Recycle, "휴지통으로 이동\tDelete", enabled(state.editable))),
+        None,
+        Some((Fullscreen, fullscreen, 0)),
+        Some((Playback, playback, enabled(state.paused.is_some()))),
+        Some((ToggleInfo, "정보 표시\tI", checked(state.info))),
+        Some((Help, "도움말\tF1", checked(state.help))),
+        Some((Preferences, "환경설정...", 0)),
+    ];
     // SAFETY: 메뉴 핸들은 이 함수 안에서 만들고 해제함
     unsafe {
         let m = CreatePopupMenu();
-        let check = if info { MF_CHECKED } else { MF_UNCHECKED };
-        AppendMenuW(m, MF_STRING | check, 1, w("정보 표시\tI").as_ptr());
-        AppendMenuW(m, MF_SEPARATOR, 0, null());
-        AppendMenuW(m, MF_STRING, 3, w("환경설정...").as_ptr());
+        if m == 0 {
+            return None;
+        }
+        for (i, item) in items.iter().enumerate() {
+            match item {
+                Some((_, label, flags)) => AppendMenuW(m, MF_STRING | flags, i + 1, w(label).as_ptr()),
+                None => AppendMenuW(m, MF_SEPARATOR, 0, null()),
+            };
+        }
         let mut p = POINT { x: 0, y: 0 };
         GetCursorPos(&mut p);
         SetForegroundWindow(hwnd); // 없으면 메뉴 밖을 눌러도 안 닫힘
         let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd, null());
         DestroyMenu(m);
-        match cmd {
-            1 => Some(MenuCmd::ToggleInfo),
-            3 => Some(MenuCmd::Preferences),
-            _ => None,
+        items.get((cmd as usize).checked_sub(1)?)?.map(|(action, _, _)| action)
+    }
+}
+
+// ───────────── 이미지 클립보드 및 삭제 ─────────────
+
+struct ClipboardBlock {
+    format: u32,
+    memory: HGLOBAL,
+}
+
+impl ClipboardBlock {
+    fn new<T: Copy>(format: u32, header: T, data: &[u8]) -> io::Result<Self> {
+        let head_size = size_of::<T>();
+        let size = head_size.checked_add(data.len()).ok_or_else(|| io::Error::other("클립보드 데이터가 너무 큼"))?;
+        // SAFETY: 쓰기 범위는 할당 크기 이내이며 복사 후 잠금을 해제함
+        unsafe {
+            let memory = GlobalAlloc(GMEM_MOVEABLE, size);
+            if memory.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let block = Self { format, memory };
+            let ptr = GlobalLock(memory).cast::<u8>();
+            if ptr.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            ptr.cast::<T>().write_unaligned(header);
+            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.add(head_size), data.len());
+            GlobalUnlock(memory);
+            Ok(block)
         }
+    }
+}
+
+impl Drop for ClipboardBlock {
+    fn drop(&mut self) {
+        if !self.memory.is_null() {
+            // SAFETY: 클립보드가 소유권을 가져가지 않은 할당만 해제함
+            unsafe { GlobalFree(self.memory) };
+        }
+    }
+}
+
+fn write_clipboard(hwnd: HWND, blocks: &mut [ClipboardBlock]) -> io::Result<()> {
+    // SAFETY: 창이 열린 동안만 접근하며 성공한 블록의 소유권을 Windows로 넘김
+    unsafe {
+        if OpenClipboard(hwnd) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let result = (|| {
+            if EmptyClipboard() == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            for block in blocks {
+                if SetClipboardData(block.format, block.memory as isize) == 0 {
+                    let err = io::Error::last_os_error();
+                    EmptyClipboard();
+                    return Err(err);
+                }
+                block.memory = null_mut();
+            }
+            Ok(())
+        })();
+        CloseClipboard();
+        result
+    }
+}
+
+// Rust의 정규화된 Windows 경로에는 Shell이 받지 않는 \\?\ 접두사가 붙을 수 있음.
+fn shell_path(path: &Path) -> io::Result<Vec<u16>> {
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::VerbatimDisk(_) => { wide.drain(..4); }
+            Prefix::VerbatimUNC(..) => { wide.splice(..8, [b'\\' as u16; 2]); }
+            Prefix::Disk(_) | Prefix::UNC(..) => {}
+            _ => return Err(io::Error::other("Windows 탐색기에서 사용할 수 없는 경로")),
+        },
+        _ => return Err(io::Error::other("절대 경로가 아님")),
+    }
+    let normal = PathBuf::from(OsString::from_wide(&wide));
+    if !normal.is_absolute() || normal.canonicalize()? != path.canonicalize()? {
+        return Err(io::Error::other("Windows 탐색기 경로가 원본 파일과 일치하지 않음"));
+    }
+    Ok(wide)
+}
+
+fn file_clipboard(path: &Path, effect: u32) -> io::Result<[ClipboardBlock; 2]> {
+    let mut name = shell_path(path)?;
+    name.extend([0, 0]);
+    let header = DROPFILES { pFiles: size_of::<DROPFILES>() as u32, pt: POINT { x: 0, y: 0 }, fNC: 0, fWide: 1 };
+    // SAFETY: 형식 이름은 Windows가 제공한 NUL 종료 상수임
+    let format = unsafe { RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT) };
+    if format == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok([
+        ClipboardBlock::new(format, effect, &[])?,
+        ClipboardBlock::new(CF_HDROP.into(), header, bytemuck::cast_slice(&name))?,
+    ])
+}
+
+pub fn copy_image(hwnd: HWND, image: &Decoded, pixels: &[u32], path: Option<&Path>) -> io::Result<()> {
+    let header = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: image.w as i32,
+        biHeight: -(image.h as i32),
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB,
+        biSizeImage: 0,
+        biXPelsPerMeter: 0,
+        biYPelsPerMeter: 0,
+        biClrUsed: 0,
+        biClrImportant: 0,
+    };
+    let mut blocks = vec![ClipboardBlock::new(CF_DIB.into(), header, bytemuck::cast_slice(pixels))?];
+    if let Some(files) = path.and_then(|path| file_clipboard(path, DROPEFFECT_COPY).ok()) {
+        blocks.extend(files);
+    }
+    write_clipboard(hwnd, &mut blocks)
+}
+
+pub fn cut_file(hwnd: HWND, path: &Path) -> io::Result<()> {
+    write_clipboard(hwnd, &mut file_clipboard(path, DROPEFFECT_MOVE)?)
+}
+
+pub fn editable_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| !name.to_string_lossy().contains(':'))
+        && path.symlink_metadata().is_ok_and(|md| md.is_file())
+        && path.canonicalize().is_ok_and(|file| {
+            let temp = std::env::temp_dir();
+            !file.starts_with(temp.canonicalize().unwrap_or(temp))
+        })
+}
+
+pub fn delete_file(hwnd: HWND, path: &Path, permanent: bool) -> io::Result<bool> {
+    if !editable_file(path) {
+        return Ok(false);
+    }
+    if !permanent {
+        return recycle_file(hwnd, path).map(|()| true);
+    }
+    let prompt = w(&format!("이 파일을 완전히 삭제할까요?\n\n{}", path.display()));
+    // SAFETY: 대화상자가 열려 있는 동안 문자열과 소유 창이 유효함
+    let answer = unsafe {
+        MessageBoxW(hwnd, prompt.as_ptr(), w("이미지 완전 삭제").as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2)
+    };
+    if answer != IDYES {
+        return Ok(false);
+    }
+    std::fs::remove_file(path)?;
+    Ok(true)
+}
+
+fn recycle_file(hwnd: HWND, path: &Path) -> io::Result<()> {
+    use winsafe::{self as shell, co, prelude::*};
+
+    let name = String::from_utf16(&shell_path(path)?).map_err(io::Error::other)?;
+    let hresult = |err: co::HRESULT| io::Error::other(err.to_string());
+    let _com = shell::CoInitializeEx(co::COINIT::APARTMENTTHREADED).map_err(hresult)?;
+    let item = shell::SHCreateItemFromParsingName::<shell::IShellItem>(&name, None::<&shell::IBindCtx>).map_err(hresult)?;
+    let op = shell::CoCreateInstance::<shell::IFileOperation>(
+        &co::CLSID::FileOperation, None::<&shell::IUnknown>, co::CLSCTX::INPROC_SERVER,
+    ).map_err(hresult)?;
+    // SAFETY: winit이 소유하고 있는 창의 HWND를 빌림
+    op.SetOwnerWindow(&unsafe { shell::HWND::from_ptr(hwnd as _) }).map_err(hresult)?;
+    op.SetOperationFlags(
+        co::FOF::ALLOWUNDO | co::FOF::WANTNUKEWARNING | co::FOF::NORECURSION | co::FOF::NO_CONNECTED_ELEMENTS,
+    ).map_err(hresult)?;
+    let sink = shell::IFileOperationProgressSink::new_impl();
+    // Shell이 영구 삭제를 시도하면 그 항목의 작업을 취소함.
+    sink.PreDeleteItem(|flags, _| {
+        if flags.has(co::TSF::DELETE_RECYCLE_IF_POSSIBLE) {
+            Ok(())
+        } else {
+            Err(co::HRESULT::E_ABORT.into())
+        }
+    });
+    op.DeleteItem(&item, Some(&sink)).map_err(hresult)?;
+    op.PerformOperations().map_err(hresult)?;
+    if op.GetAnyOperationsAborted().map_err(hresult)? {
+        return Err(io::Error::other("휴지통 이동이 취소됨"));
+    }
+    match path.symlink_metadata() {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => Err(io::Error::other("파일이 휴지통으로 이동하지 않음")),
     }
 }
 

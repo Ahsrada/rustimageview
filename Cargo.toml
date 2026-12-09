@@ -1,6 +1,6 @@
 [package]
 name = "lustimgview"
-version = "0.4.5"
+version = "0.4.6"
 edition = "2024"
 
 [dependencies]
@@ -25,11 +25,16 @@ encoding_rs = "0.8"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
     "Win32_System_Registry",
     "Win32_UI_Controls",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+winsafe = { version = "0.0.29", features = ["shell"] }
 
 [build-dependencies]
 # Windows exe에 아이콘 리소스 포함 (빌드 시에만 사용, 실행 파일 의존성 아님)
