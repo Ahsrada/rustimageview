@@ -744,9 +744,15 @@ impl App {
                         let t = (dy0 + y) * ww + dx0;
                         buf[t..t + cw].copy_from_slice(&src[s..s + cw]);
                     }
+                } else if let (Some(t), false) = (&d.svg, fast) {
+                    // SVG 아주 큰 확대: 전체를 그리면 메모리가 커서 화면에 보이는 영역만 벡터로 그림
+                    let v = decode::render_svg_region(t, g.sw, g.sh, sx0 as u32, sy0 as u32, cw as u32, ch as u32);
+                    for y in 0..ch {
+                        let t = (dy0 + y) * ww + dx0;
+                        buf[t..t + cw].copy_from_slice(&v[y * cw..(y + 1) * cw]);
+                    }
                 } else {
                     // 아주 큰 확대: nearest 실시간 샘플링 (메모리 절약)
-                    // shortcut: SVG도 여기선 기본 렌더를 픽셀 확대함 (1600만 픽셀 초과 배율), 필요하면 보이는 영역만 벡터로 그리기
                     let xmap: Vec<usize> = (0..cw)
                         .map(|i| (((sx0 + i) as f64 + 0.5) / g.s).min(d.w as f64 - 1.0) as usize)
                         .collect();

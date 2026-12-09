@@ -170,10 +170,16 @@ fn decode_svg(data: &[u8]) -> Result<(Out, resvg::usvg::Tree), String> {
 
 /// SVG를 w×h 크기에 맞춰 그림 (배경과 합성된 화면 픽셀)
 pub fn render_svg(tree: &resvg::usvg::Tree, w: u32, h: u32) -> Vec<u32> {
+    render_svg_region(tree, w, h, 0, 0, w, h)
+}
+
+/// SVG를 sw×sh 크기로 키웠을 때 (x, y)부터 w×h 영역만 그림 (아주 큰 확대에서 화면에 보이는 부분만)
+pub fn render_svg_region(tree: &resvg::usvg::Tree, sw: u32, sh: u32, x: u32, y: u32, w: u32, h: u32) -> Vec<u32> {
     use resvg::tiny_skia;
     let Some(mut pm) = tiny_skia::Pixmap::new(w, h) else { return vec![BG; w as usize * h as usize] };
     let size = tree.size();
-    let t = tiny_skia::Transform::from_scale(w as f32 / size.width(), h as f32 / size.height());
+    let (kx, ky) = (sw as f32 / size.width(), sh as f32 / size.height());
+    let t = tiny_skia::Transform::from_row(kx, 0.0, 0.0, ky, -(x as f32), -(y as f32));
     resvg::render(tree, t, &mut pm.as_mut());
     // tiny-skia는 premultiplied RGBA
     pm.data()

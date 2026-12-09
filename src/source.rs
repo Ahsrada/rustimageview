@@ -16,6 +16,7 @@ pub const ARCHIVE_EXTS: &[&str] = &["zip", "cbz", "7z", "cb7", "tar", "cbt"];
 
 /// 환경설정의 파일 연결 묶음 (표시 이름, 확장자들). 순서 = assets/lustimgview.rc의
 /// 포맷 아이콘 ID(2부터)이자 환경설정 대화상자 체크박스 ID(1000부터). 일반 압축파일(zip/7z/tar)은 제외.
+#[cfg_attr(not(windows), allow(dead_code))] // Windows 환경설정(win.rs)에서만 사용
 pub const ASSOC_GROUPS: &[(&str, &[&str])] = &[
     ("JPEG", &["jpg", "jpeg", "jpe", "jfif"]),
     ("PNG", &["png", "apng"]),
