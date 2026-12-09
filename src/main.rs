@@ -240,6 +240,33 @@ fn ease(t: f64) -> f64 {
 /// 전환 중 프레임 간격 상한 (~120fps)
 const FRAME_MIN: Duration = Duration::from_millis(8);
 
+const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
+const CLICK_DISTANCE: f64 = 4.0; // 논리 픽셀
+
+#[derive(Clone, Copy)]
+struct Click {
+    at: Instant,
+    pos: (f64, f64),
+}
+
+impl Click {
+    fn near(self, pos: (f64, f64), distance: f64) -> bool {
+        (self.pos.0 - pos.0).abs() <= distance && (self.pos.1 - pos.1).abs() <= distance
+    }
+
+    fn follows(self, previous: Self, distance: f64) -> bool {
+        self.at.duration_since(previous.at) <= DOUBLE_CLICK_TIME && previous.near(self.pos, distance)
+    }
+}
+
+#[derive(Default)]
+enum LeftButton {
+    #[default]
+    Up,
+    Pressed(Click),
+    Dragging,
+}
+
 #[derive(Clone, Copy)]
 struct Geo {
     s: f64,
@@ -270,7 +297,8 @@ struct App {
     help: bool,
     text: font::Text,
     cursor: (f64, f64),
-    drag: Option<(f64, f64)>,
+    left_button: LeftButton,
+    last_click: Option<Click>,
     mods: ModifiersState,
     wheel_acc: f64,
     last_geo: Option<Geo>,
@@ -310,7 +338,8 @@ impl App {
             help: false,
             text: font::Text::new(),
             cursor: (0.0, 0.0),
-            drag: None,
+            left_button: LeftButton::Up,
+            last_click: None,
             mods: ModifiersState::empty(),
             wheel_acc: 0.0,
             last_geo: None,
@@ -341,6 +370,7 @@ impl App {
                 self.scaled = None;
                 self.zoom_anim = None;
                 self.scroll_anim = None;
+                self.last_click = None;
                 self.cur = start;
                 self.place = Some(Place::Top);
                 self.status = None;
@@ -380,6 +410,7 @@ impl App {
         }
         self.finish_zoom();
         self.scroll_anim = None;
+        self.last_click = None;
         self.cur = idx;
         self.place = Some(place);
         self.wheel_acc = 0.0;
@@ -448,6 +479,21 @@ impl App {
                 self.redraw();
             }
         }
+    }
+
+    fn double_click_zoom(&mut self) {
+        let (Some(g), Some(d)) = (self.last_geo, self.current()) else { return };
+        let mode = self.zoom_anim.as_ref().map_or(self.zoom, |anim| anim.end_mode);
+        let fit = scale_for_mode(Zoom::Fit, d.w, d.h, g.ww, g.wh);
+        if mode != Zoom::Fit {
+            self.animate_zoom(Zoom::Fit, fit, None);
+        } else if fit < 1.0 {
+            self.animate_zoom(Zoom::Manual(1.0), 1.0, Some(self.cursor));
+        }
+    }
+
+    fn click_distance(&self) -> f64 {
+        CLICK_DISTANCE * self.window.as_ref().map_or(1.0, |w| w.scale_factor())
     }
 
     fn animate_zoom(&mut self, end_mode: Zoom, s1: f64, anchor: Option<(f64, f64)>) {
@@ -1047,14 +1093,23 @@ impl ApplicationHandler<UserEvent> for App {
                     self.normal_pos = Some((p.x, p.y));
                 }
             }
+            WindowEvent::Focused(false) => {
+                self.left_button = LeftButton::Up;
+                self.last_click = None;
+                if let Some(w) = &self.window {
+                    w.set_cursor(CursorIcon::Default);
+                }
+            }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
-                self.drag = None;
+                self.left_button = LeftButton::Up;
+                self.last_click = None;
                 self.context_menu();
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => self.key(el, event),
             WindowEvent::DroppedFile(p) => self.open(p),
             WindowEvent::MouseWheel { delta, .. } => {
+                self.last_click = None;
                 let wh = self.last_geo.map(|g| g.wh as f64).unwrap_or(800.0);
                 // 설정에 따라 휠/Ctrl+휠 중 하나는 확대/축소, 다른 하나는 이동
                 if self.mods.control_key() != self.wheel_zoom {
@@ -1074,20 +1129,37 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 if state == ElementState::Pressed {
-                    self.finish_zoom();
-                    self.scroll_anim = None;
+                    self.left_button = LeftButton::Pressed(Click { at: Instant::now(), pos: self.cursor });
+                } else if let LeftButton::Pressed(click) = std::mem::take(&mut self.left_button) {
+                    let previous = self.last_click.take();
+                    if click.at.elapsed() <= DOUBLE_CLICK_TIME {
+                        if previous.is_some_and(|p| click.follows(p, self.click_distance())) {
+                            self.double_click_zoom();
+                        } else {
+                            self.last_click = Some(click);
+                        }
+                    }
                 }
-                self.drag = (state == ElementState::Pressed).then_some(self.cursor);
                 if let Some(w) = &self.window {
-                    w.set_cursor(if self.drag.is_some() { CursorIcon::Grabbing } else { CursorIcon::Default });
+                    w.set_cursor(if state == ElementState::Pressed { CursorIcon::Grabbing } else { CursorIcon::Default });
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let p = (position.x, position.y);
-                if let Some((lx, ly)) = self.drag {
+                let drag_from = match self.left_button {
+                    LeftButton::Dragging => Some(self.cursor),
+                    LeftButton::Pressed(click) if !click.near(p, self.click_distance()) => {
+                        self.left_button = LeftButton::Dragging;
+                        self.last_click = None;
+                        self.finish_zoom();
+                        self.scroll_anim = None;
+                        Some(click.pos)
+                    }
+                    _ => None,
+                };
+                if let Some((lx, ly)) = drag_from {
                     self.ox -= p.0 - lx;
                     self.oy -= p.1 - ly;
-                    self.drag = Some(p);
                     self.redraw();
                 }
                 self.cursor = p;
@@ -1107,7 +1179,16 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use super::{CLICK_DISTANCE, Click, DOUBLE_CLICK_TIME, Instant};
+
+    #[test]
+    fn double_click_requires_nearby_presses_in_time() {
+        let first = Click { at: Instant::now(), pos: (20.0, 30.0) };
+        let nearby = Click { at: first.at + DOUBLE_CLICK_TIME, pos: (22.0, 29.0) };
+        assert!(nearby.follows(first, CLICK_DISTANCE));
+        assert!(!Click { pos: (25.0, 30.0), ..nearby }.follows(first, CLICK_DISTANCE));
+        assert!(!Click { at: nearby.at + DOUBLE_CLICK_TIME, ..nearby }.follows(first, CLICK_DISTANCE));
+    }
 
     /// 수동 점검용: PROBE=<경로> cargo test --release probe -- --ignored --nocapture
     #[test]
