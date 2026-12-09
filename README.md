@@ -89,7 +89,7 @@ vim 키(`h` `j` `k` `l`, `g` `G`)와 `n` `p` `Backspace`도 그대로 동작함.
 
 ## 지원 포맷
 
-- **이미지**: JPG, PNG, GIF, WebP, AVIF, JXL, BMP, TIFF, ICO, SVG (SVG는 확대해도 선명하게 다시 그림)
+- **이미지**: JPG, PNG, GIF, WebP, AVIF, JXL, BMP, TIFF, ICO, TGA, DDS, EXR, HDR, PNM, QOI, SVG (SVG는 확대해도 선명하게 다시 그림)
   - 사진의 회전 정보(EXIF)를 반영함
   - 애니메이션 GIF / WebP / APNG 재생 (정보 표시에 `frame 3/48`)
 - **압축파일**: ZIP/CBZ, 7Z/CB7, TAR/CBT

@@ -52,7 +52,6 @@ lustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 - **크기 한도**: 헤더에 적힌 크기로 거대한 메모리를 잡다 죽지 않도록 JXL/AVIF는 `decode::MAX_PIXELS`(128M 픽셀), tar는 항목 범위를 파일 크기와 비교. 일반 포맷은 image 크레이트 기본 한도(512MB).
 - **폰트**: 시스템 폰트를 mmap으로 열어 씀 (CJK 폰트 ~20MB를 통째로 읽지 않음). fc-match는 기본 폰트 1회만 실행.
 - **SVG**: `Decoded.svg`에 벡터 트리를 두고, 기본은 적힌 크기(긴 변 최대 4096) 한 장만 그림. 배율이 바뀌면 리사이즈 대신 그 크기로 다시 그려 캐시 (전환 중엔 기본 렌더를 nearest). 1600만 픽셀 초과 배율은 기본 렌더 픽셀 확대.
-- **지원 포맷 범위**: 크기(실행 파일 ~8MB)를 위해 EXR/HDR/DDS/TGA/PNM/QOI/farbfeld는 뺐음. 포맷 추가 시 바이너리 크기 확인.
 - **대기 방식 이벤트 루프**: `ControlFlow::Wait`라서 입력이 없으면 CPU를 안 씀 (애니메이션 재생·확대/축소 전환 중만 예외).
 - **릴리스 프로필**: `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`.
 - 의존성 기능은 필요한 것만 켬 (`image`는 `default-features = false`, `resvg`의 text 기능 꺼짐 등). 기능을 켤 때 바이너리 크기와 메모리 영향을 확인할 것.

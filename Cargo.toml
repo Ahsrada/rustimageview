@@ -1,12 +1,12 @@
 [package]
 name = "lustimgview"
-version = "0.5.0"
+version = "0.4.1"
 edition = "2024"
 
 [dependencies]
 winit = "0.30"
 softbuffer = "0.4"
-image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
 fast_image_resize = "6"
 ab_glyph = "0.2"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "bzip2", "lzma", "xz"] }

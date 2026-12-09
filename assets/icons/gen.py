@@ -12,7 +12,8 @@ FONT = "Noto Sans, Liberation Sans, sans-serif"
 PURPLE = ("#a78bfa", "#6d28d9", "#3b0764")  # 밝음, 기본, 어두움
 RUST = "#f74c00"  # Rust 로고 주황
 
-IMAGE_EXTS = ["jpg", "png", "gif", "webp", "avif", "jxl", "bmp", "tiff", "ico", "svg"]
+IMAGE_EXTS = ["jpg", "png", "gif", "webp", "avif", "jxl", "bmp", "tiff", "ico", "tga",
+              "dds", "exr", "hdr", "pnm", "qoi", "svg"]
 ARCHIVE_EXTS = ["cbz", "cb7", "cbt"]
 
 # 본체 아이콘: 보라 그라데이션 + 사진 프레임(산, Rust 주황 해) + R'Img
