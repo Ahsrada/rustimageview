@@ -19,6 +19,8 @@ pub struct Decoded {
     pub format: String,
     /// 애니메이션이면 원본(압축된) 바이트만 보관. 프레임은 재생하면서 한 장씩 디코딩한다.
     pub anim: Option<Anim>,
+    /// SVG면 벡터 트리 보관 → 배율이 바뀌면 그 크기로 다시 그림 (확대해도 선명)
+    pub svg: Option<Arc<resvg::usvg::Tree>>,
 }
 
 #[derive(Clone)]
@@ -31,9 +33,11 @@ pub struct Anim {
 pub fn decode(data: Vec<u8>, name: &str) -> Result<Decoded, String> {
     let ext = ext_of(name);
     let bytes = data.len() as u64;
-    let mut anim = None;
+    let (mut anim, mut svg) = (None, None);
     let (w, h, px, format) = if ext == "svg" || ext == "svgz" {
-        decode_svg(&data)?
+        let (out, tree) = decode_svg(&data)?;
+        svg = Some(Arc::new(tree));
+        out
     } else if ext == "jxl" || is_jxl(&data) {
         decode_jxl(&data)?
     } else if ext == "avif" || is_avif(&data) {
@@ -43,7 +47,7 @@ pub fn decode(data: Vec<u8>, name: &str) -> Result<Decoded, String> {
         anim = a;
         out
     };
-    Ok(Decoded { w, h, px, bytes, format, anim })
+    Ok(Decoded { w, h, px, bytes, format, anim, svg })
 }
 
 pub type Out = (u32, u32, Vec<u32>, String);
@@ -152,20 +156,27 @@ fn decode_jxl(data: &[u8]) -> Result<Out, String> {
     Ok((w, h, px, "JXL".into()))
 }
 
-fn decode_svg(data: &[u8]) -> Result<Out, String> {
-    use resvg::{tiny_skia, usvg};
+/// 기본 크기는 SVG에 적힌 크기 그대로 (긴 변 최대 4096px). 확대/축소는 render_svg로 다시 그림
+fn decode_svg(data: &[u8]) -> Result<(Out, resvg::usvg::Tree), String> {
+    use resvg::usvg;
     let tree = usvg::Tree::from_data(data, &usvg::Options::default(), &usvg::Resolvers::default())
         .map_err(|e| e.to_string())?;
     let size = tree.size();
-    let max = size.width().max(size.height()).max(1.0);
-    // 작은 SVG는 최소 1024px로 렌더, 최대 8192px
-    let s = (1024.0 / max).max(1.0).min(8192.0 / max);
-    let (w, h) = ((size.width() * s).ceil().max(1.0) as u32, (size.height() * s).ceil().max(1.0) as u32);
-    let mut pm = tiny_skia::Pixmap::new(w, h).ok_or("invalid svg size")?;
-    resvg::render(&tree, tiny_skia::Transform::from_scale(s, s), &mut pm.as_mut());
+    let s = (4096.0 / size.width().max(size.height())).min(1.0);
+    let (w, h) = ((size.width() * s).round().max(1.0) as u32, (size.height() * s).round().max(1.0) as u32);
+    let px = render_svg(&tree, w, h);
+    Ok(((w, h, px, "SVG".into()), tree))
+}
+
+/// SVG를 w×h 크기에 맞춰 그림 (배경과 합성된 화면 픽셀)
+pub fn render_svg(tree: &resvg::usvg::Tree, w: u32, h: u32) -> Vec<u32> {
+    use resvg::tiny_skia;
+    let Some(mut pm) = tiny_skia::Pixmap::new(w, h) else { return vec![BG; w as usize * h as usize] };
+    let size = tree.size();
+    let t = tiny_skia::Transform::from_scale(w as f32 / size.width(), h as f32 / size.height());
+    resvg::render(tree, t, &mut pm.as_mut());
     // tiny-skia는 premultiplied RGBA
-    let px = pm
-        .data()
+    pm.data()
         .chunks_exact(4)
         .map(|p| {
             let inv = 255 - p[3] as u32;
@@ -173,8 +184,7 @@ fn decode_svg(data: &[u8]) -> Result<Out, String> {
             let c = |v: u8, sh: u32| (v as u32 + (bg(sh) * inv + 127) / 255).min(255);
             (c(p[0], 16) << 16) | (c(p[1], 8) << 8) | c(p[2], 0)
         })
-        .collect();
-    Ok((w, h, px, "SVG".into()))
+        .collect()
 }
 
 #[inline]

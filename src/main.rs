@@ -285,8 +285,6 @@ struct App {
     /// 최대화/전체화면이 아닐 때의 창 크기(논리)와 위치(물리) → 종료 시 저장
     normal_size: (f64, f64),
     normal_pos: Option<(i32, i32)>,
-    /// 탐색기가 압축파일 안 이미지를 임시 폴더에 풀어 넘긴 경우: (압축파일 이름, 압축파일 안 경로)
-    extracted: Option<(String, String)>,
 }
 
 impl App {
@@ -324,7 +322,6 @@ impl App {
             status: None,
             normal_size: (1280.0, 760.0),
             normal_pos: None,
-            extracted: None,
         };
         app.open(path);
         app
@@ -345,10 +342,7 @@ impl App {
                 self.scroll_anim = None;
                 self.cur = start;
                 self.place = Some(Place::Top);
-                self.extracted = explorer_extracted(&path);
-                self.status = self.extracted.as_ref().map(|(a, _)| {
-                    format!("탐색기가 {a} 안의 이 파일만 풀어서 넘김 — 우클릭 → 압축파일 열기로 전체 보기")
-                });
+                self.status = None;
                 self.request();
                 self.update_title();
             }
@@ -647,11 +641,9 @@ impl App {
         }) else {
             return;
         };
-        let archive = self.extracted.as_ref().map(|(a, _)| a.clone());
-        match win::context_menu(hwnd, self.info, archive.as_deref()) {
+        match win::context_menu(hwnd, self.info) {
             Some(win::MenuCmd::ToggleInfo) => self.toggle_info(),
             Some(win::MenuCmd::Preferences) => win::preferences(hwnd),
-            Some(win::MenuCmd::OpenArchive) => self.open_extracted(hwnd),
             None => {}
         }
     }
@@ -660,24 +652,6 @@ impl App {
     #[cfg(not(windows))]
     fn context_menu(&mut self) {
         self.toggle_info();
-    }
-
-    /// 탐색기가 풀어준 파일의 원래 압축파일을 찾아(못 찾으면 직접 선택) 그 장부터 엶
-    #[cfg(windows)]
-    fn open_extracted(&mut self, hwnd: isize) {
-        let Some((name, rel)) = self.extracted.clone() else { return };
-        let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
-        let roots: Vec<PathBuf> = home.iter().flat_map(|h| ["Downloads", "Desktop", "Documents"].map(|d| h.join(d))).collect();
-        let path = source::find_archive(&name, &rel, &roots)
-            .or_else(|| win::pick_archive(hwnd, &name, roots.first().map(|p| p.as_path())));
-        if let Some(p) = path {
-            self.open(p);
-            if let Some(i) = self.src.entries.iter().position(|e| e.name == rel) {
-                self.cur = i;
-                self.request();
-                self.update_title();
-            }
-        }
     }
 
     fn sibling(&mut self, d: isize) {
@@ -756,7 +730,11 @@ impl App {
                     } else {
                         let key = (generation, *idx, g.sw, g.sh, serial);
                         if frame.as_ref().map(|(k, _)| *k) != Some(key) {
-                            frame = Some((key, resize(&mut self.resizer, px, d.w, d.h, g.sw, g.sh)));
+                            let v = match &d.svg {
+                                Some(t) => decode::render_svg(t, g.sw, g.sh),
+                                None => resize(&mut self.resizer, px, d.w, d.h, g.sw, g.sh),
+                            };
+                            frame = Some((key, v));
                         }
                         &frame.as_ref().unwrap().1
                     };
@@ -768,6 +746,7 @@ impl App {
                     }
                 } else {
                     // 아주 큰 확대: nearest 실시간 샘플링 (메모리 절약)
+                    // shortcut: SVG도 여기선 기본 렌더를 픽셀 확대함 (1600만 픽셀 초과 배율), 필요하면 보이는 영역만 벡터로 그리기
                     let xmap: Vec<usize> = (0..cw)
                         .map(|i| (((sx0 + i) as f64 + 0.5) / g.s).min(d.w as f64 - 1.0) as usize)
                         .collect();
@@ -851,21 +830,6 @@ impl App {
         win.pre_present_notify();
         let _ = buf.present();
     }
-}
-
-/// Windows 탐색기는 압축파일 안 이미지를 열 때 그 파일 하나만 %TEMP%\Temp1_<이름>.zip\<안 경로> 에
-/// 풀어서 넘긴다 (원래 압축파일 위치는 알 수 없음) → (압축파일 이름, 압축파일 안 경로)
-fn explorer_extracted(path: &std::path::Path) -> Option<(String, String)> {
-    let dir = path.ancestors().skip(1).find(|a| {
-        let Some(name) = a.file_name().and_then(|n| n.to_str()) else { return false };
-        let Some((num, archive)) = name.strip_prefix("Temp").and_then(|r| r.split_once('_')) else { return false };
-        !num.is_empty()
-            && num.bytes().all(|b| b.is_ascii_digit())
-            && ["zip", "cbz", "7z", "cb7", "tar", "cbt", "rar", "cbr"].contains(&source::ext_of(archive).as_str())
-    })?;
-    let archive = dir.file_name()?.to_str()?.split_once('_')?.1.to_string();
-    let rel = path.strip_prefix(dir).ok()?.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>();
-    Some((archive, rel.join("/")))
 }
 
 fn scale_for_mode(zoom: Zoom, iw: u32, ih: u32, ww: u32, wh: u32) -> f64 {
@@ -1133,15 +1097,6 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
-
-    #[test]
-    fn explorer_extract() {
-        let p = std::path::Path::new("/tmp/Temp1_만화 01.zip/ch1/001.jpg");
-        assert_eq!(super::explorer_extracted(p), Some(("만화 01.zip".into(), "ch1/001.jpg".into())));
-        assert!(super::explorer_extracted("/home/a/Temp_x.zip/1.jpg".as_ref()).is_none());
-        assert!(super::explorer_extracted("/home/a/Temp12_x.txt/1.jpg".as_ref()).is_none());
-        assert!(super::explorer_extracted("/home/a/pics/1.jpg".as_ref()).is_none());
-    }
 
     /// 수동 점검용: PROBE=<경로> cargo test --release probe -- --ignored --nocapture
     #[test]

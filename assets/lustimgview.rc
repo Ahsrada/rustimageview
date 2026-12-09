@@ -1,7 +1,7 @@
 #pragma code_page(65001)
 #include <windows.h>
-// Icon resources. 1 = app icon (exe icon in Explorer), 2.. = file format icons.
-// For file associations reference "lustimgview.exe,<zero-based order>" (e.g. jpg = ,1).
+// Icon resources. 1 = app icon (exe icon in Explorer), 2.. = file format icons
+// in ASSOC_GROUPS order (src/source.rs); associations reference them as "exe,-<ID>".
 1 ICON "icons/out/app.ico"
 2 ICON "icons/out/jpg.ico"
 3 ICON "icons/out/png.ico"
@@ -12,19 +12,13 @@
 8 ICON "icons/out/bmp.ico"
 9 ICON "icons/out/tiff.ico"
 10 ICON "icons/out/ico.ico"
-11 ICON "icons/out/tga.ico"
-12 ICON "icons/out/dds.ico"
-13 ICON "icons/out/exr.ico"
-14 ICON "icons/out/hdr.ico"
-15 ICON "icons/out/pnm.ico"
-16 ICON "icons/out/qoi.ico"
-17 ICON "icons/out/svg.ico"
-18 ICON "icons/out/cbz.ico"
-19 ICON "icons/out/cb7.ico"
-20 ICON "icons/out/cbt.ico"
+11 ICON "icons/out/svg.ico"
+12 ICON "icons/out/cbz.ico"
+13 ICON "icons/out/cb7.ico"
+14 ICON "icons/out/cbt.ico"
 
 // Preferences dialog. Checkbox IDs 1000.. follow ASSOC_GROUPS order in src/source.rs.
-100 DIALOGEX 0, 0, 268, 214
+100 DIALOGEX 0, 0, 268, 170
 STYLE DS_MODALFRAME | DS_CENTER | DS_SHELLFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "lustimgview 환경설정"
 FONT 9, "Segoe UI"
@@ -37,22 +31,16 @@ BEGIN
     AUTOCHECKBOX "AVIF (.avif)", 1004, 12, 72, 124, 11
     AUTOCHECKBOX "JPEG XL (.jxl)", 1005, 12, 84, 124, 11
     AUTOCHECKBOX "BMP (.bmp .dib)", 1006, 12, 96, 124, 11
-    AUTOCHECKBOX "TIFF (.tif .tiff)", 1007, 12, 108, 124, 11
-    AUTOCHECKBOX "ICO (.ico)", 1008, 12, 120, 124, 11
-    AUTOCHECKBOX "TGA (.tga)", 1009, 12, 132, 124, 11
-    AUTOCHECKBOX "DDS (.dds)", 1010, 140, 24, 124, 11
-    AUTOCHECKBOX "OpenEXR (.exr)", 1011, 140, 36, 124, 11
-    AUTOCHECKBOX "HDR (.hdr)", 1012, 140, 48, 124, 11
-    AUTOCHECKBOX "PNM (.pnm .pbm .pgm .ppm .pam)", 1013, 140, 60, 124, 11
-    AUTOCHECKBOX "QOI (.qoi)", 1014, 140, 72, 124, 11
-    AUTOCHECKBOX "SVG (.svg .svgz)", 1015, 140, 84, 124, 11
-    AUTOCHECKBOX "CBZ (.cbz)", 1016, 140, 96, 124, 11
-    AUTOCHECKBOX "CB7 (.cb7)", 1017, 140, 108, 124, 11
-    AUTOCHECKBOX "CBT (.cbt)", 1018, 140, 120, 124, 11
-    LTEXT "Windows에서 다른 앱이 기본으로 지정돼 있으면 처음 열 때 앱을 고르라는 창이 뜨거나, 기본 앱 설정에서 바꿔야 함.", -1, 10, 150, 248, 20
-    PUSHBUTTON "모두 선택", 900, 10, 186, 48, 14
-    PUSHBUTTON "모두 해제", 901, 62, 186, 48, 14
-    PUSHBUTTON "기본 앱 설정", 902, 114, 186, 54, 14
-    DEFPUSHBUTTON "적용", 1, 172, 186, 42, 14
-    PUSHBUTTON "취소", 2, 218, 186, 42, 14
+    AUTOCHECKBOX "TIFF (.tif .tiff)", 1007, 140, 24, 124, 11
+    AUTOCHECKBOX "ICO (.ico)", 1008, 140, 36, 124, 11
+    AUTOCHECKBOX "SVG (.svg .svgz)", 1009, 140, 48, 124, 11
+    AUTOCHECKBOX "CBZ (.cbz)", 1010, 140, 60, 124, 11
+    AUTOCHECKBOX "CB7 (.cb7)", 1011, 140, 72, 124, 11
+    AUTOCHECKBOX "CBT (.cbt)", 1012, 140, 84, 124, 11
+    LTEXT "Windows에서 다른 앱이 기본으로 지정돼 있으면 처음 열 때 앱을 고르라는 창이 뜨거나, 기본 앱 설정에서 바꿔야 함.", -1, 10, 112, 248, 20
+    PUSHBUTTON "모두 선택", 900, 10, 146, 48, 14
+    PUSHBUTTON "모두 해제", 901, 62, 146, 48, 14
+    PUSHBUTTON "기본 앱 설정", 902, 114, 146, 54, 14
+    DEFPUSHBUTTON "적용", 1, 172, 146, 42, 14
+    PUSHBUTTON "취소", 2, 218, 146, 42, 14
 END

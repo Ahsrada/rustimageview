@@ -8,9 +8,8 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 
 pub const IMAGE_EXTS: &[&str] = &[
-    "jpg", "jpeg", "jpe", "jfif", "png", "apng", "gif", "webp", "bmp", "dib", "tif", "tiff",
-    "ico", "tga", "dds", "exr", "hdr", "pnm", "pbm", "pgm", "ppm", "pam", "qoi", "ff",
-    "farbfeld", "svg", "svgz", "jxl", "avif",
+    "jpg", "jpeg", "jpe", "jfif", "png", "apng", "gif", "webp", "bmp", "dib", "tif", "tiff", "ico", "svg",
+    "svgz", "jxl", "avif",
 ];
 pub const ARCHIVE_EXTS: &[&str] = &["zip", "cbz", "7z", "cb7", "tar", "cbt"];
 
@@ -26,12 +25,6 @@ pub const ASSOC_GROUPS: &[(&str, &[&str])] = &[
     ("BMP", &["bmp", "dib"]),
     ("TIFF", &["tif", "tiff"]),
     ("ICO", &["ico"]),
-    ("TGA", &["tga"]),
-    ("DDS", &["dds"]),
-    ("OpenEXR", &["exr"]),
-    ("HDR", &["hdr"]),
-    ("PNM", &["pnm", "pbm", "pgm", "ppm", "pam"]),
-    ("QOI", &["qoi"]),
     ("SVG", &["svg", "svgz"]),
     ("CBZ", &["cbz"]),
     ("CB7", &["cb7"]),
@@ -261,28 +254,6 @@ pub fn path_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// roots 아래(하위 2단계까지)에서 이름이 name인 압축파일 중 rel 항목을 가진 것을 찾음.
-/// 탐색기가 압축파일 안 이미지를 임시 폴더에 풀어 넘겼을 때 원래 압축파일을 찾는 용도.
-pub fn find_archive(name: &str, rel: &str, roots: &[PathBuf]) -> Option<PathBuf> {
-    fn walk(dir: &Path, depth: u32, name: &str, out: &mut Vec<PathBuf>) {
-        let Ok(rd) = fs::read_dir(dir) else { return };
-        for e in rd.flatten() {
-            let p = e.path();
-            match e.file_type() {
-                Ok(t) if t.is_dir() && depth > 0 => walk(&p, depth - 1, name, out),
-                Ok(t) if t.is_file() && e.file_name().to_string_lossy().eq_ignore_ascii_case(name) => out.push(p),
-                _ => {}
-            }
-        }
-    }
-    let rel = rel.replace('\\', "/");
-    let mut found = Vec::new();
-    for r in roots {
-        walk(r, 2, name, &mut found);
-    }
-    found.into_iter().find(|p| Source::open(p).is_ok_and(|(s, _)| s.entries.iter().any(|e| e.name == rel)))
-}
-
 /// 로더 스레드에서 사용하는 리더. 압축파일 핸들을 열어둔 채 재사용한다.
 pub struct Reader {
     src: Source,
@@ -501,15 +472,6 @@ mod tests {
                 assert_eq!(r.read(i).unwrap(), want[i].1.as_bytes(), "{file} #{i}");
             }
         }
-    }
-
-    #[test]
-    fn find_archive_by_entry() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-        let p = find_archive("nest.tar", "ch2\\1.jpg", &[root.clone()]).unwrap();
-        assert!(p.ends_with("fixtures/nest.tar"));
-        assert!(find_archive("nest.tar", "nope.jpg", &[root.clone()]).is_none());
-        assert!(find_archive("other.zip", "ch2/1.jpg", &[root]).is_none());
     }
 
     /// 연결 묶음의 확장자는 모두 지원 확장자이고, rc 대화상자 체크박스 순서와 일치해야 함

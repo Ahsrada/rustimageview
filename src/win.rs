@@ -1,7 +1,6 @@
-//! Windows 전용: 우클릭 메뉴, 환경설정 대화상자(파일 연결), 압축파일 선택 창.
+//! Windows 전용: 우클릭 메뉴, 환경설정 대화상자(파일 연결).
 //! 모두 Win32 기본 컨트롤(windows-sys, winit이 이미 쓰는 0.52)만 사용.
 
-use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
@@ -9,9 +8,6 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey,
     RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetValueExW,
-};
-use windows_sys::Win32::UI::Controls::Dialogs::{
-    GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED, CheckDlgButton, IsDlgButtonChecked};
 use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellExecuteW};
@@ -31,20 +27,16 @@ fn w(s: &str) -> Vec<u16> {
 
 pub enum MenuCmd {
     ToggleInfo,
-    OpenArchive,
     Preferences,
 }
 
-/// 커서 위치에 메뉴를 띄우고 고른 항목을 돌려줌. archive: 탐색기가 풀어준 파일이면 원래 압축파일 이름
-pub fn context_menu(hwnd: HWND, info: bool, archive: Option<&str>) -> Option<MenuCmd> {
+/// 커서 위치에 메뉴를 띄우고 고른 항목을 돌려줌
+pub fn context_menu(hwnd: HWND, info: bool) -> Option<MenuCmd> {
     // SAFETY: 메뉴 핸들은 이 함수 안에서 만들고 해제함
     unsafe {
         let m = CreatePopupMenu();
         let check = if info { MF_CHECKED } else { MF_UNCHECKED };
         AppendMenuW(m, MF_STRING | check, 1, w("정보 표시\tI").as_ptr());
-        if let Some(a) = archive {
-            AppendMenuW(m, MF_STRING, 2, w(&format!("압축파일 열기 ({a})")).as_ptr());
-        }
         AppendMenuW(m, MF_SEPARATOR, 0, null());
         AppendMenuW(m, MF_STRING, 3, w("환경설정...").as_ptr());
         let mut p = POINT { x: 0, y: 0 };
@@ -54,41 +46,10 @@ pub fn context_menu(hwnd: HWND, info: bool, archive: Option<&str>) -> Option<Men
         DestroyMenu(m);
         match cmd {
             1 => Some(MenuCmd::ToggleInfo),
-            2 => Some(MenuCmd::OpenArchive),
             3 => Some(MenuCmd::Preferences),
             _ => None,
         }
     }
-}
-
-// ───────────── 압축파일 선택 창 ─────────────
-
-/// 파일 열기 창 (이름 미리 입력). 취소하면 None
-pub fn pick_archive(hwnd: HWND, name: &str, dir: Option<&Path>) -> Option<PathBuf> {
-    let mut buf = vec![0u16; 32768];
-    for (d, s) in buf.iter_mut().zip(name.encode_utf16()) {
-        *d = s;
-    }
-    let filter = w("압축파일\0*.zip;*.cbz;*.7z;*.cb7;*.tar;*.cbt\0모든 파일\0*.*\0");
-    let title = w(&format!("{name} 위치 선택"));
-    let dir = dir.map(|d| w(&d.to_string_lossy()));
-    // SAFETY: 구조체는 0으로 초기화 후 필요한 필드만 채움, 버퍼는 호출 동안 유효
-    unsafe {
-        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
-        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-        ofn.hwndOwner = hwnd;
-        ofn.lpstrFilter = filter.as_ptr();
-        ofn.lpstrFile = buf.as_mut_ptr();
-        ofn.nMaxFile = buf.len() as u32;
-        ofn.lpstrTitle = title.as_ptr();
-        ofn.lpstrInitialDir = dir.as_ref().map_or(null(), |d| d.as_ptr());
-        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-        if GetOpenFileNameW(&mut ofn) == 0 {
-            return None;
-        }
-    }
-    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
 }
 
 // ───────────── 환경설정: 파일 연결 (HKCU\Software\Classes, 관리자 권한 불필요) ─────────────
