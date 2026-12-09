@@ -116,7 +116,6 @@ impl Drop for Loader {
 /// 현재 이미지의 애니메이션 재생기. 전용 스레드가 프레임을 한 장씩 디코딩하고
 /// 크기 1 채널로 넘긴다 → 메모리에는 표시 중 1장 + 대기 1장 + 디코딩 중 1장뿐.
 struct Player {
-    idx: usize,
     rx: mpsc::Receiver<(usize, Vec<u32>, Duration)>,
     frame: Option<Vec<u32>>,
     frame_no: usize,
@@ -127,7 +126,7 @@ struct Player {
 }
 
 impl Player {
-    fn start(idx: usize, a: &decode::Anim) -> Self {
+    fn start(a: &decode::Anim) -> Self {
         let (tx, rx) = mpsc::sync_channel(1);
         let (fmt, data) = (a.format, a.data.clone());
         thread::spawn(move || {
@@ -155,7 +154,6 @@ impl Player {
             }
         });
         Player {
-            idx,
             rx,
             frame: None,
             frame_no: 0,
@@ -678,7 +676,7 @@ impl App {
         // 현재 인덱스가 로드됐으면 표시 이미지 교체
         if let Some(img) = self.cache.get(&self.cur).cloned() {
             if self.shown.as_ref().map(|(i, _)| *i) != Some(self.cur) {
-                self.anim = img.as_ref().as_ref().ok().and_then(|d| d.anim.as_ref()).map(|a| Player::start(self.cur, a));
+                self.anim = img.as_ref().as_ref().ok().and_then(|d| d.anim.as_ref()).map(Player::start);
                 self.shown = Some((self.cur, img));
                 if let Some(p) = self.place.take() {
                     self.ox = 0.0;
@@ -712,13 +710,10 @@ impl App {
         if let (Some(g), Some((idx, img))) = (geo, self.shown.as_ref()) {
             if let Ok(d) = img.as_ref() {
                 // 애니메이션이면 현재 프레임, 아니면 첫(유일한) 프레임
-                let (px, serial): (&[u32], u64) = match &self.anim {
-                    Some(p) if p.idx == *idx => match p.frame.as_deref() {
-                        Some(f) if f.len() == d.px.len() => (f, p.serial),
-                        _ => (&d.px, 0),
-                    },
-                    _ => (&d.px, 0),
-                };
+                let (px, serial) = self.anim.as_ref()
+                    .and_then(|p| p.frame.as_deref().map(|f| (f, p.serial)))
+                    .filter(|(f, _)| f.len() == d.px.len())
+                    .unwrap_or((&d.px, 0));
                 let (vx, vy) = (vx as i64, vy as i64);
                 // 화면에 그릴 영역
                 let dx0 = (-vx).max(0) as usize;
@@ -817,7 +812,7 @@ impl App {
             };
             let pct = geo.map(|g| format!("{:.0}%", g.s * 100.0)).unwrap_or_default();
             let anim = match &self.anim {
-                Some(p) if !loading && p.idx == self.cur => format!(
+                Some(p) if !loading => format!(
                     "  ·  frame {}/{}{}",
                     p.frame_no + 1,
                     p.total.map(|t| t.to_string()).unwrap_or_else(|| "?".into()),

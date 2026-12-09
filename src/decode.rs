@@ -101,15 +101,13 @@ fn is_animated(f: ImageFormat, data: &[u8]) -> bool {
     }
 }
 
-pub type FrameIter = Box<dyn Iterator<Item = image::ImageResult<image::Frame>>>;
-
 /// 애니메이션 프레임 순회자 (원본 바이트를 공유하며 한 장씩 디코딩)
-pub fn frames(f: ImageFormat, data: Arc<[u8]>) -> image::ImageResult<FrameIter> {
+pub fn frames(f: ImageFormat, data: Arc<[u8]>) -> image::ImageResult<image::Frames<'static>> {
     let c = Cursor::new(data);
     Ok(match f {
-        ImageFormat::Gif => Box::new(image::codecs::gif::GifDecoder::new(c)?.into_frames()),
-        ImageFormat::WebP => Box::new(image::codecs::webp::WebPDecoder::new(c)?.into_frames()),
-        _ => Box::new(image::codecs::png::PngDecoder::new(c)?.apng()?.into_frames()),
+        ImageFormat::Gif => image::codecs::gif::GifDecoder::new(c)?.into_frames(),
+        ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(c)?.into_frames(),
+        _ => image::codecs::png::PngDecoder::new(c)?.apng()?.into_frames(),
     })
 }
 

@@ -4,10 +4,8 @@
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey,
-    RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetValueExW,
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW,
 };
 use windows_sys::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED, CheckDlgButton, IsDlgButtonChecked};
 use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellExecuteW};
@@ -66,25 +64,17 @@ fn progid(ext: &str) -> String {
 
 fn reg_set(sub: &str, name: Option<&str>, val: &str) {
     let (sub, val, name) = (w(&format!("{CLASSES}{sub}")), w(val), name.map(w));
-    // SAFETY: 키는 열고 바로 닫음, 문자열은 호출 동안 유효
+    let name = name.as_ref().map_or(null(), |n| n.as_ptr());
+    // SAFETY: 문자열은 호출 동안 유효하며 바이트 크기에 종단 NUL을 포함함
     unsafe {
-        let mut k: HKEY = 0;
-        let r = RegCreateKeyExW(
+        RegSetKeyValueW(
             HKEY_CURRENT_USER,
             sub.as_ptr(),
-            0,
-            null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_SET_VALUE,
-            null(),
-            &mut k,
-            null_mut(),
+            name,
+            REG_SZ,
+            val.as_ptr().cast(),
+            (val.len() * 2) as u32,
         );
-        if r == 0 {
-            let n = name.as_ref().map_or(null(), |n| n.as_ptr());
-            RegSetValueExW(k, n, 0, REG_SZ, val.as_ptr().cast(), (val.len() * 2) as u32);
-            RegCloseKey(k);
-        }
     }
 }
 
@@ -130,20 +120,19 @@ fn unregister(ext: &str) {
 const ID_WHEEL_ZOOM: i32 = 910;
 const ID_WHEEL_NAV: i32 = 911;
 
-thread_local! {
-    /// 대화상자와 주고받는 "휠 = 확대/축소" 값 (모달이라 같은 스레드에서만 씀)
-    static WHEEL_ZOOM: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-}
-
 /// 환경설정 대화상자. 적용하면 새 "휠 = 확대/축소" 값을, 취소하면 None
 pub fn preferences(hwnd: HWND, wheel_zoom: bool) -> Option<bool> {
-    WHEEL_ZOOM.set(wheel_zoom);
-    // SAFETY: 리소스는 exe에 포함됨 (build.rs), 대화상자는 닫힐 때까지 모달
-    let r = unsafe { DialogBoxParamW(GetModuleHandleW(null()), 100 as _, hwnd, Some(dlg_proc), 0) };
-    (r == 1).then(|| WHEEL_ZOOM.get())
+    let selected = if wheel_zoom { ID_WHEEL_ZOOM } else { ID_WHEEL_NAV };
+    // SAFETY: 인스턴스 0은 현재 exe에 포함된 리소스를 사용함
+    let r = unsafe { DialogBoxParamW(0, 100 as _, hwnd, Some(dlg_proc), selected as LPARAM) };
+    match r as i32 {
+        ID_WHEEL_ZOOM => Some(true),
+        ID_WHEEL_NAV => Some(false),
+        _ => None,
+    }
 }
 
-unsafe extern "system" fn dlg_proc(h: HWND, msg: u32, wp: WPARAM, _: LPARAM) -> isize {
+unsafe extern "system" fn dlg_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
     let set_all = |f: &dyn Fn(usize) -> bool| {
         for i in 0..ASSOC_GROUPS.len() {
             let state = if f(i) { BST_CHECKED } else { BST_UNCHECKED };
@@ -154,19 +143,18 @@ unsafe extern "system" fn dlg_proc(h: HWND, msg: u32, wp: WPARAM, _: LPARAM) -> 
     match msg {
         WM_INITDIALOG => {
             set_all(&|i| is_registered(ASSOC_GROUPS[i].1[0]));
-            let id = if WHEEL_ZOOM.get() { ID_WHEEL_ZOOM } else { ID_WHEEL_NAV };
             // SAFETY: h는 이 대화상자
-            unsafe { CheckDlgButton(h, id, BST_CHECKED) };
+            unsafe { CheckDlgButton(h, lp as i32, BST_CHECKED) };
             1
         }
         WM_COMMAND => {
             match (wp & 0xFFFF) as i32 {
                 1 => {
                     // SAFETY: h는 이 대화상자
-                    WHEEL_ZOOM.set(unsafe { IsDlgButtonChecked(h, ID_WHEEL_ZOOM) } == BST_CHECKED);
+                    let zoom = unsafe { IsDlgButtonChecked(h, ID_WHEEL_ZOOM) } == BST_CHECKED;
                     apply(h);
                     // SAFETY: 모달 대화상자 종료
-                    unsafe { EndDialog(h, 1) };
+                    unsafe { EndDialog(h, if zoom { ID_WHEEL_ZOOM } else { ID_WHEEL_NAV } as isize) };
                 }
                 2 => unsafe {
                     EndDialog(h, 0);

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """아이콘 생성: SVG 작성 → rsvg-convert로 크기별 PNG → PNG를 담은 ICO.
-필요: rsvg-convert, Noto Sans 글꼴. 결과물(.svg/.ico/app.png)은 저장소에 커밋되어 있어
+필요: rsvg-convert, Noto Sans 글꼴. 결과물(.ico)은 저장소에 커밋되어 있어
 빌드에는 필요 없음. 디자인을 바꿀 때만 실행:  python3 assets/icons/gen.py
 """
 import os
@@ -65,7 +65,7 @@ def write_ico(pngs, out):
         f.write(head + entries + data)
 
 
-def render(svgs_by_size, out_ico, out_png=None):
+def render(svgs_by_size, out_ico):
     """svgs_by_size: [(크기 목록, svg 문자열)] → 크기별 PNG를 모아 ICO 하나로"""
     with tempfile.TemporaryDirectory() as tmp:
         pngs = []
@@ -78,19 +78,13 @@ def render(svgs_by_size, out_ico, out_png=None):
                 subprocess.run(["rsvg-convert", "-w", str(s), "-h", str(s), "-o", png, src], check=True)
                 pngs.append(png)
         write_ico([open(p, "rb").read() for p in pngs], out_ico)
-        if out_png:
-            subprocess.run(["rsvg-convert", "-w", "256", "-h", "256", "-o", out_png, src], check=True)
 
 
 def main():
     out = os.path.join(HERE, "out")
     os.makedirs(out, exist_ok=True)
-    big, small = app_svg(True), app_svg(False)
-    for name, svg in [("app", big), ("app-small", small)]:
-        with open(os.path.join(HERE, f"{name}.svg"), "w") as f:
-            f.write(svg)
     # 작은 크기에선 글자가 뭉개지므로 글자 없는 버전 사용
-    render([([16, 24, 32], small), ([48, 64, 128, 256], big)], os.path.join(out, "app.ico"), os.path.join(out, "app.png"))
+    render([([16, 24, 32], app_svg(False)), ([48, 64, 128, 256], app_svg(True))], os.path.join(out, "app.ico"))
     for ext in IMAGE_EXTS + ARCHIVE_EXTS:
         color = RUST if ext in ARCHIVE_EXTS else PURPLE[1]
         render([([16, 24, 32, 48, 64, 128, 256], ext_svg(ext, color))], os.path.join(out, f"{ext}.ico"))
