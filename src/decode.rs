@@ -17,6 +17,7 @@ pub struct Decoded {
     pub px: Vec<u32>,
     pub bytes: u64,
     pub format: String,
+    pub exif: Vec<String>,
     /// 애니메이션이면 원본(압축된) 바이트만 보관. 프레임은 재생하면서 한 장씩 디코딩한다.
     pub anim: Option<Anim>,
     /// SVG면 벡터 트리 보관 → 배율이 바뀌면 그 크기로 다시 그림 (확대해도 선명)
@@ -34,25 +35,28 @@ pub fn decode(data: Vec<u8>, name: &str) -> Result<Decoded, String> {
     let ext = ext_of(name);
     let bytes = data.len() as u64;
     let (mut anim, mut svg) = (None, None);
+    let mut exif = Vec::new();
     let (w, h, px, format) = if ext == "svg" || ext == "svgz" {
         let (out, tree) = decode_svg(&data)?;
         svg = Some(Arc::new(tree));
         out
     } else if ext == "jxl" || is_jxl(&data) {
-        decode_jxl(&data)?
+        decode_jxl(&data, &mut exif)?
     } else if ext == "avif" || is_avif(&data) {
-        crate::avif::decode(&data)?
+        let out = crate::avif::decode(&data)?;
+        exif = crate::metadata::from_container(&data);
+        out
     } else {
-        let (out, a) = decode_raster(data, &ext)?;
+        let (out, a) = decode_raster(data, &ext, &mut exif)?;
         anim = a;
         out
     };
-    Ok(Decoded { w, h, px, bytes, format, anim, svg })
+    Ok(Decoded { w, h, px, bytes, format, exif, anim, svg })
 }
 
 pub type Out = (u32, u32, Vec<u32>, String);
 
-fn decode_raster(data: Vec<u8>, ext: &str) -> Result<(Out, Option<Anim>), String> {
+fn decode_raster(data: Vec<u8>, ext: &str, exif: &mut Vec<String>) -> Result<(Out, Option<Anim>), String> {
     let mut reader = ImageReader::new(Cursor::new(&data[..])).with_guessed_format().map_err(|e| e.to_string())?;
     if reader.format().is_none() {
         if let Some(f) = ImageFormat::from_extension(ext) {
@@ -60,6 +64,9 @@ fn decode_raster(data: Vec<u8>, ext: &str) -> Result<(Out, Option<Anim>), String
         }
     }
     let fmt = reader.format();
+    if matches!(fmt, Some(ImageFormat::Png | ImageFormat::WebP)) {
+        *exif = crate::metadata::from_container(&data);
+    }
     let format = fmt.map(|f| format!("{f:?}").to_uppercase()).unwrap_or_else(|| ext.to_uppercase());
     if let Some(f) = fmt.filter(|f| matches!(f, ImageFormat::Gif | ImageFormat::WebP | ImageFormat::Png)) {
         // GIF는 미리 판별하지 않고 프레임 순회로 바로 첫 장을 얻음 (같은 프레임 중복 디코딩 방지)
@@ -77,7 +84,17 @@ fn decode_raster(data: Vec<u8>, ext: &str) -> Result<(Out, Option<Anim>), String
         }
     }
     let mut dec = reader.into_decoder().map_err(|e| e.to_string())?;
-    let orient = dec.orientation().ok();
+    let orient = if fmt == Some(ImageFormat::Jpeg) {
+        // EXIF가 없는 JPEG의 스캔 데이터까지 재탐색하지 않고 기존 회전 판독용 헤더를 재사용함.
+        let raw = dec.exif_metadata().ok().flatten();
+        let orient = raw.as_deref().and_then(image::metadata::Orientation::from_exif_chunk);
+        if let Some(raw) = raw {
+            *exif = crate::metadata::from_tiff(raw);
+        }
+        orient
+    } else {
+        dec.orientation().ok()
+    };
     let mut img = DynamicImage::from_decoder(dec).map_err(|e| e.to_string())?;
     if let Some(o) = orient {
         img.apply_orientation(o);
@@ -88,6 +105,10 @@ fn decode_raster(data: Vec<u8>, ext: &str) -> Result<(Out, Option<Anim>), String
         DynamicImage::ImageLuma8(b) => b.pixels().map(|p| rgb(p[0], p[0], p[0])).collect(),
         other => rgba_to_px(other.into_rgba8().as_raw()),
     };
+    if fmt == Some(ImageFormat::Tiff) {
+        // TIFF 자체가 EXIF 컨테이너이므로 파일 버퍼를 옮겨 그대로 사용함.
+        *exif = crate::metadata::from_tiff(data);
+    }
     Ok(((w, h, px, format), None))
 }
 
@@ -137,9 +158,14 @@ fn is_jxl(d: &[u8]) -> bool {
     d.starts_with(&[0xFF, 0x0A]) || d.starts_with(&[0, 0, 0, 0x0C, b'J', b'X', b'L', b' '])
 }
 
-fn decode_jxl(data: &[u8]) -> Result<Out, String> {
+fn decode_jxl(data: &[u8], exif: &mut Vec<String>) -> Result<Out, String> {
     let img = jxl_oxide::JxlImage::builder().read(Cursor::new(data)).map_err(|e| e.to_string())?;
     check_size(img.width(), img.height())?;
+    if let Ok(jxl_oxide::AuxBoxData::Data(raw)) = img.aux_boxes().first_exif() {
+        if let Some(tiff) = raw.payload().get(raw.tiff_header_offset() as usize..).filter(|tiff| tiff.len() <= 1024 * 1024) {
+            *exif = crate::metadata::from_tiff(tiff.to_vec());
+        }
+    }
     let render = img.render_frame(0).map_err(|e| e.to_string())?;
     let mut stream = render.stream();
     let (w, h, c) = (stream.width(), stream.height(), stream.channels() as usize);

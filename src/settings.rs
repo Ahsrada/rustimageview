@@ -12,6 +12,7 @@ pub struct Settings {
     pub maximized: bool,
     pub fullscreen: bool,
     pub show_info: bool,
+    pub show_exif: bool,
     /// true: 휠 = 확대/축소, Ctrl+휠 = 이동 / false: 반대
     pub wheel_zoom: bool,
     pub reset_zoom_on_navigation: bool,
@@ -27,6 +28,7 @@ impl Default for Settings {
             maximized: false,
             fullscreen: false,
             show_info: true,
+            show_exif: false,
             wheel_zoom: true,
             reset_zoom_on_navigation: false,
         }
@@ -54,6 +56,7 @@ impl Settings {
             maximized: flag(s, "maximized").unwrap_or(false),
             fullscreen: flag(s, "fullscreen").unwrap_or(false),
             show_info: flag(s, "show_info").unwrap_or(true),
+            show_exif: flag(s, "show_exif").unwrap_or(false),
             wheel_zoom: flag(s, "wheel_zoom").unwrap_or(true),
             reset_zoom_on_navigation: flag(s, "reset_zoom_on_navigation").unwrap_or(d.reset_zoom_on_navigation),
         }
@@ -72,12 +75,13 @@ impl Settings {
             _ => String::new(),
         };
         format!(
-            "{{\n  \"window_width\": {},\n  \"window_height\": {},\n{pos}  \"maximized\": {},\n  \"fullscreen\": {},\n  \"show_info\": {},\n  \"wheel_zoom\": {},\n  \"reset_zoom_on_navigation\": {}\n}}\n",
+            "{{\n  \"window_width\": {},\n  \"window_height\": {},\n{pos}  \"maximized\": {},\n  \"fullscreen\": {},\n  \"show_info\": {},\n  \"show_exif\": {},\n  \"wheel_zoom\": {},\n  \"reset_zoom_on_navigation\": {}\n}}\n",
             self.window_width.round(),
             self.window_height.round(),
             self.maximized,
             self.fullscreen,
             self.show_info,
+            self.show_exif,
             self.wheel_zoom,
             self.reset_zoom_on_navigation,
         )
@@ -109,6 +113,15 @@ fn flag(s: &str, key: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exif_defaults_off_and_round_trips() {
+        use super::Settings;
+
+        assert!(!Settings::from_json("{}").show_exif);
+        let saved = Settings { show_exif: true, ..Settings::default() };
+        assert!(Settings::from_json(&saved.to_json()).show_exif);
+    }
+
     #[test]
     fn navigation_zoom_defaults_to_keep_and_round_trips() {
         use super::Settings;

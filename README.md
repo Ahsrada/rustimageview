@@ -54,6 +54,7 @@ lustimgview 만화.cbz      # 압축파일 안 이미지
 | `F` `F11` `Enter` | 전체화면 |
 | `.` | 애니메이션 재생 / 일시정지 |
 | `I` | 정보 표시 켜기/끄기 (우클릭 메뉴에서도 가능) |
+| `Alt` | EXIF 정보 표시 켜기/끄기 (기본은 끔, Windows 우클릭 메뉴에서도 가능) |
 | `?` `F1` | 도움말 |
 | `Ctrl+C` | 현재 이미지 복사 (Windows) |
 | `Ctrl+Shift+C` | 현재 이미지 파일 복사 (Windows, 탐색기에 붙여넣기) |
@@ -83,12 +84,15 @@ vim 키(`h` `j` `k` `l`, `g` `G`)와 `n` `p` `Backspace`도 그대로 동작함.
   "maximized": false,
   "fullscreen": false,
   "show_info": true,
+  "show_exif": false,
   "wheel_zoom": true,
   "reset_zoom_on_navigation": false
 }
 ```
 
 ## 정보 표시
+
+EXIF를 켜면 카메라, 촬영 설정, 위치 등 이미지에 실제로 있는 항목이 좌측 하단 정보창 위에 표시됨.
 
 좌측 하단에 표시됨:
 

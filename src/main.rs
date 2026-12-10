@@ -5,6 +5,7 @@ mod decode;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod dnd;
 mod font;
+mod metadata;
 mod settings;
 mod source;
 #[cfg(windows)]
@@ -300,12 +301,14 @@ struct App {
     scaled: Option<((u64, usize, u32, u32, u64), Vec<u32>)>,
     resizer: fir::Resizer,
     info: bool,
+    show_exif: bool,
     help: bool,
     text: font::Text,
     cursor: (f64, f64),
     left_button: LeftButton,
     last_click: Option<Click>,
     mods: ModifiersState,
+    alt_tap: bool,
     wheel_acc: f64,
     last_geo: Option<Geo>,
     zoom_anim: Option<ZoomAnim>,
@@ -342,12 +345,14 @@ impl App {
             scaled: None,
             resizer: fir::Resizer::new(),
             info: true,
+            show_exif: false,
             help: false,
             text: font::Text::new(),
             cursor: (0.0, 0.0),
             left_button: LeftButton::Up,
             last_click: None,
             mods: ModifiersState::empty(),
+            alt_tap: false,
             wheel_acc: 0.0,
             last_geo: None,
             zoom_anim: None,
@@ -705,6 +710,11 @@ impl App {
         self.redraw();
     }
 
+    fn toggle_exif(&mut self) {
+        self.show_exif = !self.show_exif;
+        self.redraw();
+    }
+
     fn toggle_help(&mut self) {
         self.help = !self.help;
         self.redraw();
@@ -782,6 +792,7 @@ impl App {
         let state = win::MenuState {
             zoom: self.zoom_anim.as_ref().map_or(self.zoom, |z| z.end_mode),
             info: self.info,
+            exif: self.show_exif,
             help: self.help,
             fullscreen: self.window.as_ref().is_some_and(|w| w.fullscreen().is_some()),
             paused: self.anim.as_ref().map(|p| p.paused),
@@ -801,6 +812,7 @@ impl App {
             Some(Playback) => self.toggle_playback(),
             Some(Help) => self.toggle_help(),
             Some(ToggleInfo) => self.toggle_info(),
+            Some(ToggleExif) => self.toggle_exif(),
             Some(CopyImage) => self.copy_image(hwnd),
             Some(CopyFile) => self.copy_file(hwnd, false),
             Some(Cut) => self.copy_file(hwnd, true),
@@ -947,13 +959,14 @@ impl App {
             lines.push(s.clone());
         }
         let n = self.src.len();
+        let current = self.shown.as_ref().filter(|(i, _)| *i == self.cur).map(|(_, r)| r.as_ref());
         if n == 0 {
             lines.push(format!("{} — no images", self.src.container_name()));
         } else if self.info {
             lines.push(self.src.display_name(self.cur));
-            let loading = self.shown.as_ref().map(|(i, _)| *i) != Some(self.cur);
+            let loading = current.is_none();
             // 불러오는 중에는 이전 장의 크기가 새 파일명 옆에 보이지 않도록 생략
-            match self.shown.as_ref().filter(|_| !loading).map(|(_, r)| r.as_ref()) {
+            match current {
                 Some(Ok(d)) => {
                     let ext = source::ext_of(&self.src.entries[self.cur.min(n - 1)].name).to_uppercase();
                     let fmt = if d.format == ext || (d.format == "JPEG" && ext == "JPG") {
@@ -995,13 +1008,24 @@ impl App {
                 if loading { "  ·  loading…" } else { "" }
             ));
         }
-        let (ww, wh) = (ww as usize, wh as usize);
+        let exif = match current {
+            Some(Ok(d)) if self.show_exif => d.exif.as_slice(),
+            _ => &[],
+        };
+        let size = (ww as usize, wh as usize);
+        let margin = (10.0 * scale).round() as usize;
+        let mut bottom = size.1.saturating_sub(margin);
+        let width = box_width(&mut self.text, lines.iter().chain(exif).map(String::as_str), scale);
         if !lines.is_empty() {
-            draw_box(&mut self.text, &mut buf, ww, wh, &lines, scale, false);
+            let top = draw_box(&mut self.text, &mut buf, size, &lines, scale, width, Some(bottom));
+            bottom = top.saturating_sub((6.0 * scale).round() as usize);
+        }
+        if !exif.is_empty() {
+            draw_box(&mut self.text, &mut buf, size, exif, scale, width, Some(bottom));
         }
         if self.help {
-            let help: Vec<String> = HELP.iter().map(|s| s.to_string()).collect();
-            draw_box(&mut self.text, &mut buf, ww, wh, &help, scale, true);
+            let width = box_width(&mut self.text, HELP.iter().copied(), scale);
+            draw_box(&mut self.text, &mut buf, size, HELP, scale, width, None);
         }
         win.pre_present_notify();
         let _ = buf.present();
@@ -1031,6 +1055,7 @@ const HELP: &[&str] = &[
     "F / F11 / Enter  fullscreen",
     ".                play / pause animation",
     "I                info overlay",
+    "Alt              EXIF overlay",
     #[cfg(windows)]
     "Ctrl+C / Ctrl+X  copy image / cut file",
     #[cfg(windows)]
@@ -1040,26 +1065,38 @@ const HELP: &[&str] = &[
     "Q / Esc          quit",
 ];
 
-fn draw_box(text: &mut font::Text, buf: &mut [u32], ww: usize, wh: usize, lines: &[String], scale: f32, top: bool) {
+fn box_width<'a>(text: &mut font::Text, lines: impl Iterator<Item = &'a str>, scale: f32) -> usize {
+    let tw = lines.map(|line| text.measure(line)).fold(0.0f32, f32::max);
+    (tw + (8.0 * scale).round() * 2.0).ceil() as usize
+}
+
+fn draw_box(
+    text: &mut font::Text, buf: &mut [u32], (ww, wh): (usize, usize),
+    lines: &[impl AsRef<str>], scale: f32, width: usize, bottom: Option<usize>,
+) -> usize {
     let pad = (8.0 * scale).round();
-    let margin = (10.0 * scale).round();
+    let margin = (10.0 * scale).round() as usize;
     let lh = text.line_height();
-    let tw = lines.iter().map(|l| text.measure(l)).fold(0.0f32, f32::max);
-    let bw = ((tw + pad * 2.0).ceil() as usize).min(ww.saturating_sub(margin as usize));
-    let bh = ((lh * lines.len() as f32 + pad * 2.0).ceil() as usize).min(wh);
-    let x0 = margin as usize;
-    let y0 = if top { margin as usize } else { wh.saturating_sub(bh + margin as usize) };
-    for y in y0..(y0 + bh).min(wh) {
-        for p in &mut buf[y * ww + x0.min(ww)..y * ww + (x0 + bw).min(ww)] {
+    let bh = (lh * lines.len() as f32 + pad * 2.0).ceil() as usize;
+    let x0 = margin.min(ww);
+    let x1 = x0 + width.min(ww - x0);
+    let y0 = bottom.map_or(margin.min(wh), |y| y.saturating_sub(bh));
+    let y1 = (y0 + bh).min(bottom.unwrap_or(wh));
+    for y in y0..y1 {
+        for p in &mut buf[y * ww + x0..y * ww + x1] {
             *p = ((*p >> 2) & 0x3F3F3F) + 0x0A0A0A; // 어둡게
         }
     }
     let asc = text.ascent();
     for (i, l) in lines.iter().enumerate() {
         let base = y0 as f32 + pad + lh * i as f32 + asc;
-        let color = if i == 0 && !top { 0xFFFFFF } else { 0xD0D0D0 };
-        text.draw(buf, ww, wh, x0 as f32 + pad, base, l, color);
+        if base > y1 as f32 {
+            break;
+        }
+        let color = if i == 0 && bottom.is_some() { 0xFFFFFF } else { 0xD0D0D0 };
+        text.draw(buf, ww, y1, x0 as f32 + pad, base, l.as_ref(), color);
     }
+    y0
 }
 
 fn resize(resizer: &mut fir::Resizer, px: &[u32], w: u32, h: u32, sw: u32, sh: u32) -> Vec<u32> {
@@ -1096,6 +1133,7 @@ impl ApplicationHandler<UserEvent> for App {
         let cfg = settings::Settings::load();
         self.normal_size = (cfg.window_width, cfg.window_height);
         self.info = cfg.show_info;
+        self.show_exif = cfg.show_exif;
         self.wheel_zoom = cfg.wheel_zoom;
         self.reset_zoom_on_navigation = cfg.reset_zoom_on_navigation;
         // 저장된 위치가 지금 연결된 모니터 안에 있을 때만 사용 (모니터를 뺀 경우 화면 밖에 뜨지 않게)
@@ -1176,6 +1214,7 @@ impl ApplicationHandler<UserEvent> for App {
             maximized: w.is_maximized(),
             fullscreen: w.fullscreen().is_some(),
             show_info: self.info,
+            show_exif: self.show_exif,
             wheel_zoom: self.wheel_zoom,
             reset_zoom_on_navigation: self.reset_zoom_on_navigation,
         }
@@ -1224,6 +1263,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::Focused(false) => {
+                self.alt_tap = false;
                 self.left_button = LeftButton::Up;
                 self.last_click = None;
                 if let Some(w) = &self.window {
@@ -1231,14 +1271,31 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
+                self.alt_tap = false;
                 self.left_button = LeftButton::Up;
                 self.last_click = None;
                 self.context_menu();
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => self.key(el, event),
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
+                if event.logical_key == Key::Named(NamedKey::Alt) {
+                    if !event.repeat && !is_synthetic {
+                        if event.state == ElementState::Pressed {
+                            self.alt_tap = !self.mods.intersects(
+                                ModifiersState::CONTROL | ModifiersState::SHIFT | ModifiersState::SUPER,
+                            );
+                        } else if std::mem::take(&mut self.alt_tap) {
+                            self.toggle_exif();
+                        }
+                    }
+                } else if event.state == ElementState::Pressed {
+                    self.alt_tap = false;
+                    self.key(el, event);
+                }
+            }
             WindowEvent::DroppedFile(p) => self.open(p),
             WindowEvent::MouseWheel { delta, .. } => {
+                self.alt_tap = false;
                 self.last_click = None;
                 let wh = self.last_geo.map(|g| g.wh as f64).unwrap_or(800.0);
                 // 설정에 따라 휠/Ctrl+휠 중 하나는 확대/축소, 다른 하나는 이동
@@ -1259,6 +1316,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 if state == ElementState::Pressed {
+                    self.alt_tap = false;
                     self.left_button = LeftButton::Pressed(Click { at: Instant::now(), pos: self.cursor });
                 } else if let LeftButton::Pressed(click) = std::mem::take(&mut self.left_button) {
                     let previous = self.last_click.take();
@@ -1294,6 +1352,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 self.cursor = p;
             }
+            WindowEvent::MouseInput { state: ElementState::Pressed, .. } => self.alt_tap = false,
             _ => {}
         }
     }
