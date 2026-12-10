@@ -39,12 +39,6 @@ fn lines(exif: Option<Exif>) -> Vec<String> {
         let field = exif.get_field(tag, In::PRIMARY)?;
         let value = match &field.value {
             Value::Ascii(parts) => parts.iter().find_map(|part| text_value(part))?,
-            Value::Short(values) if !values.is_empty() && values.len() <= 4 => {
-                field.display_value().with_unit(()).to_string()
-            }
-            Value::Long(values) if !values.is_empty() && values.len() <= 4 => {
-                field.display_value().with_unit(()).to_string()
-            }
             Value::Rational(values) if values.len() == 3 && values.iter().all(|v| v.denom != 0)
                 && matches!(tag, Tag::GPSLatitude | Tag::GPSLongitude) =>
             {
@@ -60,11 +54,16 @@ fn lines(exif: Option<Exif>) -> Vec<String> {
                 }
                 coordinate
             }
-            Value::Rational(values) if values.len() == 1 && values[0].denom != 0 =>
-                field.display_value().with_unit(()).to_string(),
-            Value::SRational(values) if values.len() == 1 && values[0].denom != 0 =>
-                field.display_value().with_unit(()).to_string(),
-            _ => return None,
+            value => {
+                match value {
+                    Value::Short(values) if (1..=4).contains(&values.len()) => (),
+                    Value::Long(values) if (1..=4).contains(&values.len()) => (),
+                    Value::Rational(values) if matches!(values.as_slice(), [value] if value.denom != 0) => (),
+                    Value::SRational(values) if matches!(values.as_slice(), [value] if value.denom != 0) => (),
+                    _ => return None,
+                }
+                field.display_value().with_unit(()).to_string()
+            }
         };
         Some(format!("{label}  {value}"))
     }).collect()

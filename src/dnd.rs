@@ -4,7 +4,7 @@
 
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use wayland_client::backend::Backend;
 use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
@@ -32,8 +32,6 @@ struct State {
     devices: Vec<WlDataDevice>,
     /// 창 위에 올라와 있는 드래그 (uri-list를 제공하는 것만)
     offer: Option<WlDataOffer>,
-    /// 드롭되어 데이터를 받는 중인 offer (받고 나서 finish)
-    dropped: Vec<WlDataOffer>,
 }
 
 impl Dnd {
@@ -46,7 +44,7 @@ impl Dnd {
         let mut queue = conn.new_event_queue();
         let qh = queue.handle();
         conn.display().get_registry(&qh, ());
-        let mut state = State { proxy, manager: None, seats: Vec::new(), devices: Vec::new(), offer: None, dropped: Vec::new() };
+        let mut state = State { proxy, manager: None, seats: Vec::new(), devices: Vec::new(), offer: None };
         queue.roundtrip(&mut state).ok()?;
         let manager = state.manager.clone()?;
         for seat in &state.seats {
@@ -63,13 +61,11 @@ impl Dnd {
     }
 
     /// 드롭 데이터를 다 받은 뒤 정리
-    pub fn finish(&mut self) {
-        for o in self.state.dropped.drain(..) {
-            if o.version() >= 3 {
-                o.finish();
-            }
-            o.destroy();
+    pub fn finish(&self, offer: WlDataOffer) {
+        if offer.version() >= 3 {
+            offer.finish();
         }
+        offer.destroy();
         let _ = self.conn.flush();
     }
 }
@@ -98,13 +94,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
 wayland_client::delegate_noop!(State: ignore wl_seat::WlSeat);
 wayland_client::delegate_noop!(State: ignore WlDataDeviceManager);
 
-/// offer별 MIME 목록
-type Mimes = Mutex<Vec<String>>;
-
-impl Dispatch<WlDataOffer, Mimes> for State {
-    fn event(_: &mut Self, _: &WlDataOffer, event: wl_data_offer::Event, mimes: &Mimes, _: &Connection, _: &QueueHandle<Self>) {
-        if let wl_data_offer::Event::Offer { mime_type } = event {
-            mimes.lock().unwrap().push(mime_type);
+impl Dispatch<WlDataOffer, AtomicBool> for State {
+    fn event(_: &mut Self, _: &WlDataOffer, event: wl_data_offer::Event, has_uri_list: &AtomicBool, _: &Connection, _: &QueueHandle<Self>) {
+        if matches!(event, wl_data_offer::Event::Offer { mime_type } if mime_type == URI_LIST) {
+            has_uri_list.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -121,8 +114,8 @@ impl Dispatch<WlDataDevice, ()> for State {
         match event {
             wl_data_device::Event::Enter { serial, id: Some(offer), .. } => {
                 let ok = offer
-                    .data::<Mimes>()
-                    .is_some_and(|m| m.lock().unwrap().iter().any(|t| t == URI_LIST));
+                    .data::<AtomicBool>()
+                    .is_some_and(|has_uri_list| has_uri_list.load(Ordering::Relaxed));
                 if let Some(old) = state.offer.take() {
                     old.destroy();
                 }
@@ -151,13 +144,12 @@ impl Dispatch<WlDataDevice, ()> for State {
                 use std::os::fd::AsFd;
                 offer.receive(URI_LIST.into(), writer.as_fd());
                 drop(writer);
-                state.dropped.push(offer);
                 // 보내는 쪽이 쓰기를 마칠 때까지 블록되므로 별도 스레드에서 읽음
                 let proxy = state.proxy.clone();
                 std::thread::spawn(move || {
                     let mut s = String::new();
                     let _ = reader.read_to_string(&mut s);
-                    let _ = proxy.send_event(UserEvent::Dropped(parse_uri_list(&s)));
+                    let _ = proxy.send_event(UserEvent::Dropped(first_uri_path(&s), offer));
                 });
             }
             // 클립보드 선택용 offer는 쓰지 않으므로 바로 해제
@@ -167,22 +159,16 @@ impl Dispatch<WlDataDevice, ()> for State {
     }
 
     event_created_child!(State, WlDataDevice, [
-        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, Mutex::new(Vec::new())),
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, AtomicBool::new(false)),
     ]);
 }
 
-/// text/uri-list → 로컬 경로들 (file:// 만)
-fn parse_uri_list(s: &str) -> Vec<PathBuf> {
-    s.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter_map(|l| l.strip_prefix("file://"))
-        .map(|rest| {
-            // file://host/path → /path
-            let path = if rest.starts_with('/') { rest } else { rest.find('/').map_or("", |i| &rest[i..]) };
-            PathBuf::from(percent_decode(path))
-        })
-        .collect()
+/// text/uri-list에서 첫 file:// 경로
+fn first_uri_path(s: &str) -> Option<PathBuf> {
+    let rest = s.lines().find_map(|line| line.trim().strip_prefix("file://"))?;
+    // file://host/path → /path
+    let path = rest.find('/').map_or("", |i| &rest[i..]);
+    Some(PathBuf::from(percent_decode(path)))
 }
 
 fn percent_decode(s: &str) -> String {
@@ -208,7 +194,10 @@ fn percent_decode(s: &str) -> String {
 mod tests {
     #[test]
     fn uri_list() {
-        let v = super::parse_uri_list("# comment\r\nfile:///home/a/%EB%A7%8C%ED%99%94%20b.cbz\r\nfile://host/x.png\r\nhttp://e/x\r\n");
-        assert_eq!(v, [std::path::PathBuf::from("/home/a/만화 b.cbz"), "/x.png".into()]);
+        use super::first_uri_path;
+        let first = first_uri_path("# comment\r\nhttp://e/x\r\nfile:///home/a/%EB%A7%8C%ED%99%94%20b.cbz\r\nfile://host/x.png\r\n");
+        assert_eq!(first, Some("/home/a/만화 b.cbz".into()));
+        assert_eq!(first_uri_path("file://host/x.png"), Some("/x.png".into()));
+        assert_eq!(first_uri_path("http://e/x"), None);
     }
 }

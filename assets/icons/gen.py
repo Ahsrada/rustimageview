@@ -5,7 +5,6 @@
 """
 import os
 import subprocess
-import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FONT = "Noto Sans, Liberation Sans, sans-serif"
@@ -67,17 +66,16 @@ def write_ico(pngs, out):
 
 def render(svgs_by_size, out_ico):
     """svgs_by_size: [(크기 목록, svg 문자열)] → 크기별 PNG를 모아 ICO 하나로"""
-    with tempfile.TemporaryDirectory() as tmp:
-        pngs = []
-        for sizes, svg in svgs_by_size:
-            src = os.path.join(tmp, f"{len(pngs)}.svg")
-            with open(src, "w") as f:
-                f.write(svg)
-            for s in sizes:
-                png = os.path.join(tmp, f"{s}.png")
-                subprocess.run(["rsvg-convert", "-w", str(s), "-h", str(s), "-o", png, src], check=True)
-                pngs.append(png)
-        write_ico([open(p, "rb").read() for p in pngs], out_ico)
+    pngs = []
+    for sizes, svg in svgs_by_size:
+        data = svg.encode("utf-8")
+        for size in sizes:
+            result = subprocess.run(
+                ["rsvg-convert", "-w", str(size), "-h", str(size), "-"],
+                input=data, stdout=subprocess.PIPE, check=True,
+            )
+            pngs.append(result.stdout)
+    write_ico(pngs, out_ico)
 
 
 def main():

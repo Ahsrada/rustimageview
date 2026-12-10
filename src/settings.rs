@@ -53,11 +53,11 @@ impl Settings {
             window_height: size(num(s, "window_height"), d.window_height),
             window_x: num(s, "window_x").map(|v| v as i32),
             window_y: num(s, "window_y").map(|v| v as i32),
-            maximized: flag(s, "maximized").unwrap_or(false),
-            fullscreen: flag(s, "fullscreen").unwrap_or(false),
-            show_info: flag(s, "show_info").unwrap_or(true),
-            show_exif: flag(s, "show_exif").unwrap_or(false),
-            wheel_zoom: flag(s, "wheel_zoom").unwrap_or(true),
+            maximized: flag(s, "maximized").unwrap_or(d.maximized),
+            fullscreen: flag(s, "fullscreen").unwrap_or(d.fullscreen),
+            show_info: flag(s, "show_info").unwrap_or(d.show_info),
+            show_exif: flag(s, "show_exif").unwrap_or(d.show_exif),
+            wheel_zoom: flag(s, "wheel_zoom").unwrap_or(d.wheel_zoom),
             reset_zoom_on_navigation: flag(s, "reset_zoom_on_navigation").unwrap_or(d.reset_zoom_on_navigation),
         }
     }

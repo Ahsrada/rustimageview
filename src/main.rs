@@ -30,6 +30,7 @@ use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 use windows_sys::Win32::Foundation::HWND;
 
 use decode::{BG, Decoded};
+use settings::Settings;
 use source::Source;
 
 /// 이 픽셀 수 이하일 때만 고품질 리사이즈 결과를 캐시 (초과 시 nearest 실시간 샘플링)
@@ -39,9 +40,8 @@ type Loaded = Arc<Result<Decoded, String>>;
 
 enum UserEvent {
     Loaded { generation: u64, idx: usize, img: Loaded },
-    /// Wayland 드래그앤드롭으로 받은 파일들
-    #[allow(dead_code)]
-    Dropped(Vec<PathBuf>),
+    #[cfg(all(unix, not(target_os = "macos")))]
+    Dropped(Option<PathBuf>, wayland_client::protocol::wl_data_offer::WlDataOffer),
 }
 
 // ───────────────────────── 백그라운드 로더 ─────────────────────────
@@ -64,8 +64,7 @@ impl Loader {
         ));
         let sh = shared.clone();
         thread::spawn(move || {
-            let names: Vec<String> = src.entries.iter().map(|e| e.name.clone()).collect();
-            let mut reader = source::Reader::new(src);
+            let mut reader = source::Reader::new(&src);
             loop {
                 let idx = {
                     let (m, cv) = &*sh;
@@ -84,7 +83,7 @@ impl Loader {
                 let res = reader
                     .read(idx)
                     .map_err(|e| e.to_string())
-                    .and_then(|d| decode::decode(d, &names[idx]));
+                    .and_then(|d| decode::decode(d, &src.entries[idx].name));
                 sh.0.lock().unwrap().inflight = None;
                 if proxy.send_event(UserEvent::Loaded { generation, idx, img: Arc::new(res) }).is_err() {
                     return;
@@ -300,8 +299,7 @@ struct App {
     place: Option<Place>,
     scaled: Option<((u64, usize, u32, u32, u64), Vec<u32>)>,
     resizer: fir::Resizer,
-    info: bool,
-    show_exif: bool,
+    settings: Settings,
     help: bool,
     text: font::Text,
     cursor: (f64, f64),
@@ -317,12 +315,6 @@ struct App {
     #[cfg(all(unix, not(target_os = "macos")))]
     dnd: Option<dnd::Dnd>,
     status: Option<String>,
-    /// 최대화/전체화면이 아닐 때의 창 크기(논리)와 위치(물리) → 종료 시 저장
-    normal_size: (f64, f64),
-    normal_pos: Option<(i32, i32)>,
-    /// 설정: true면 휠 = 확대/축소, Ctrl+휠 = 이동
-    wheel_zoom: bool,
-    reset_zoom_on_navigation: bool,
 }
 
 impl App {
@@ -344,8 +336,7 @@ impl App {
             place: None,
             scaled: None,
             resizer: fir::Resizer::new(),
-            info: true,
-            show_exif: false,
+            settings: Settings::default(),
             help: false,
             text: font::Text::new(),
             cursor: (0.0, 0.0),
@@ -361,10 +352,6 @@ impl App {
             #[cfg(all(unix, not(target_os = "macos")))]
             dnd: None,
             status: None,
-            normal_size: (1280.0, 760.0),
-            normal_pos: None,
-            wheel_zoom: true,
-            reset_zoom_on_navigation: false,
         };
         app.open(path);
         app
@@ -706,12 +693,12 @@ impl App {
     }
 
     fn toggle_info(&mut self) {
-        self.info = !self.info;
+        self.settings.show_info = !self.settings.show_info;
         self.redraw();
     }
 
     fn toggle_exif(&mut self) {
-        self.show_exif = !self.show_exif;
+        self.settings.show_exif = !self.settings.show_exif;
         self.redraw();
     }
 
@@ -791,8 +778,8 @@ impl App {
         let Some(hwnd) = self.hwnd() else { return };
         let state = win::MenuState {
             zoom: self.zoom_anim.as_ref().map_or(self.zoom, |z| z.end_mode),
-            info: self.info,
-            exif: self.show_exif,
+            info: self.settings.show_info,
+            exif: self.settings.show_exif,
             help: self.help,
             fullscreen: self.window.as_ref().is_some_and(|w| w.fullscreen().is_some()),
             paused: self.anim.as_ref().map(|p| p.paused),
@@ -819,10 +806,10 @@ impl App {
             Some(Recycle) => self.delete_image(hwnd, false),
             Some(Preferences) => {
                 if let Some((wheel_zoom, reset_zoom)) =
-                    win::preferences(hwnd, self.wheel_zoom, self.reset_zoom_on_navigation)
+                    win::preferences(hwnd, self.settings.wheel_zoom, self.settings.reset_zoom_on_navigation)
                 {
-                    self.wheel_zoom = wheel_zoom;
-                    self.reset_zoom_on_navigation = reset_zoom;
+                    self.settings.wheel_zoom = wheel_zoom;
+                    self.settings.reset_zoom_on_navigation = reset_zoom;
                 }
             }
             None => {}
@@ -856,7 +843,7 @@ impl App {
                 self.shown = Some((self.cur, img));
                 if let Some(p) = self.place.take() {
                     // 새 장이 표시될 때 적용해야 로딩 중인 이전 장의 배율이 바뀌지 않음.
-                    if self.reset_zoom_on_navigation {
+                    if self.settings.reset_zoom_on_navigation {
                         self.zoom = Zoom::Fit;
                         self.zoom_anim = None;
                     }
@@ -962,7 +949,7 @@ impl App {
         let current = self.shown.as_ref().filter(|(i, _)| *i == self.cur).map(|(_, r)| r.as_ref());
         if n == 0 {
             lines.push(format!("{} — no images", self.src.container_name()));
-        } else if self.info {
+        } else if self.settings.show_info {
             lines.push(self.src.display_name(self.cur));
             let loading = current.is_none();
             // 불러오는 중에는 이전 장의 크기가 새 파일명 옆에 보이지 않도록 생략
@@ -1009,7 +996,7 @@ impl App {
             ));
         }
         let exif = match current {
-            Some(Ok(d)) if self.show_exif => d.exif.as_slice(),
+            Some(Ok(d)) if self.settings.show_exif => d.exif.as_slice(),
             _ => &[],
         };
         let size = (ww as usize, wh as usize);
@@ -1130,14 +1117,10 @@ impl ApplicationHandler<UserEvent> for App {
         if self.window.is_some() {
             return;
         }
-        let cfg = settings::Settings::load();
-        self.normal_size = (cfg.window_width, cfg.window_height);
-        self.info = cfg.show_info;
-        self.show_exif = cfg.show_exif;
-        self.wheel_zoom = cfg.wheel_zoom;
-        self.reset_zoom_on_navigation = cfg.reset_zoom_on_navigation;
+        self.settings = Settings::load();
+        let cfg = &mut self.settings;
         // 저장된 위치가 지금 연결된 모니터 안에 있을 때만 사용 (모니터를 뺀 경우 화면 밖에 뜨지 않게)
-        self.normal_pos = cfg.window_x.zip(cfg.window_y).filter(|&(x, y)| {
+        let position = cfg.window_x.zip(cfg.window_y).filter(|&(x, y)| {
             el.available_monitors().any(|m| {
                 let (p, s) = (m.position(), m.size());
                 let (cx, cy) = (x + 100, y + 20); // 제목줄 근처 한 점
@@ -1149,8 +1132,10 @@ impl ApplicationHandler<UserEvent> for App {
             .with_inner_size(LogicalSize::new(cfg.window_width, cfg.window_height))
             .with_maximized(cfg.maximized)
             .with_fullscreen(cfg.fullscreen.then_some(Fullscreen::Borderless(None)));
-        if let Some((x, y)) = self.normal_pos {
+        if let Some((x, y)) = position {
             attrs = attrs.with_position(PhysicalPosition::new(x, y));
+        } else {
+            (cfg.window_x, cfg.window_y) = (None, None);
         }
         // 제목줄/작업표시줄 아이콘: exe에 넣은 리소스 1번 (build.rs)
         #[cfg(windows)]
@@ -1206,30 +1191,20 @@ impl ApplicationHandler<UserEvent> for App {
     /// 종료 시 창 크기 저장 (전체화면이면 이전 값 유지)
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         let Some(w) = &self.window else { return };
-        settings::Settings {
-            window_width: self.normal_size.0,
-            window_height: self.normal_size.1,
-            window_x: self.normal_pos.map(|p| p.0),
-            window_y: self.normal_pos.map(|p| p.1),
-            maximized: w.is_maximized(),
-            fullscreen: w.fullscreen().is_some(),
-            show_info: self.info,
-            show_exif: self.show_exif,
-            wheel_zoom: self.wheel_zoom,
-            reset_zoom_on_navigation: self.reset_zoom_on_navigation,
-        }
-        .save();
+        self.settings.maximized = w.is_maximized();
+        self.settings.fullscreen = w.fullscreen().is_some();
+        self.settings.save();
     }
 
     fn user_event(&mut self, _el: &ActiveEventLoop, ev: UserEvent) {
         let (generation, idx, img) = match ev {
             UserEvent::Loaded { generation, idx, img } => (generation, idx, img),
-            UserEvent::Dropped(paths) => {
-                #[cfg(all(unix, not(target_os = "macos")))]
-                if let Some(d) = &mut self.dnd {
-                    d.finish();
+            #[cfg(all(unix, not(target_os = "macos")))]
+            UserEvent::Dropped(path, offer) => {
+                if let Some(d) = &self.dnd {
+                    d.finish(offer);
                 }
-                if let Some(p) = paths.into_iter().next() {
+                if let Some(p) = path {
                     self.open(p);
                 }
                 return;
@@ -1253,13 +1228,13 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Resized(size) => {
                 if let Some(w) = self.window.as_ref().filter(|w| !w.is_maximized() && w.fullscreen().is_none()) {
                     let l = size.to_logical::<f64>(w.scale_factor());
-                    self.normal_size = (l.width, l.height);
+                    (self.settings.window_width, self.settings.window_height) = (l.width, l.height);
                 }
                 self.redraw();
             }
             WindowEvent::Moved(p) => {
                 if self.window.as_ref().is_some_and(|w| !w.is_maximized() && w.fullscreen().is_none()) {
-                    self.normal_pos = Some((p.x, p.y));
+                    (self.settings.window_x, self.settings.window_y) = (Some(p.x), Some(p.y));
                 }
             }
             WindowEvent::Focused(false) => {
@@ -1299,7 +1274,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.last_click = None;
                 let wh = self.last_geo.map(|g| g.wh as f64).unwrap_or(800.0);
                 // 설정에 따라 휠/Ctrl+휠 중 하나는 확대/축소, 다른 하나는 이동
-                if self.mods.control_key() != self.wheel_zoom {
+                if self.mods.control_key() != self.settings.wheel_zoom {
                     // 휠 한 칸 = 1.25배, 터치패드는 이동량에 비례
                     let f = match delta {
                         MouseScrollDelta::LineDelta(_, y) => 1.25f64.powf(y as f64),
@@ -1385,7 +1360,7 @@ mod tests {
     fn probe() {
         let p = std::env::var("PROBE").expect("PROBE env");
         let (src, _) = crate::source::Source::open(p.as_ref()).unwrap();
-        let mut r = crate::source::Reader::new(src.clone());
+        let mut r = crate::source::Reader::new(&src);
         let t0 = Instant::now();
         for (i, e) in src.entries.iter().enumerate() {
             let t = Instant::now();

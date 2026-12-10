@@ -1,6 +1,6 @@
 [package]
 name = "lustimgview"
-version = "0.4.9"
+version = "0.4.10"
 edition = "2024"
 
 [dependencies]
@@ -19,7 +19,6 @@ memmap2 = "0.9"
 rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 avif-parse = "2"
 chardetng = "0.1"
-encoding_rs = "0.8"
 kamadak-exif = "0.6"
 
 # Windows 우클릭 메뉴/환경설정/파일 연결 (winit이 이미 쓰는 버전, 추가 컴파일 거의 없음)

@@ -223,33 +223,30 @@ fn list_archive(path: &Path, kind: Kind) -> io::Result<Vec<Entry>> {
         }
         Kind::Dir => unreachable!(),
     }
-    let enc = guess_encoding(raw.iter().filter_map(|(_, n)| n.as_ref().err()));
+    // UTF-8이 아닌 이름들을 모아 한 번에 인코딩 추정 (CP949, Shift_JIS, GBK 등)
+    let mut detector = chardetng::EncodingDetector::new();
+    for name in raw.iter().filter_map(|(_, name)| name.as_ref().err()) {
+        detector.feed(name, false);
+        detector.feed(b"\n", false);
+    }
+    detector.feed(b"", true);
+    let encoding = detector.guess(None, false);
     let mut v: Vec<Entry> = raw
         .into_iter()
         .map(|(mut e, n)| {
-            e.name = n.unwrap_or_else(|b| enc.decode_without_bom_handling(&b).0.into_owned());
+            e.name = n.unwrap_or_else(|bytes| {
+                let mut decoder = encoding.new_decoder_without_bom_handling();
+                let mut name = vec![0; decoder.max_utf8_buffer_length(bytes.len()).unwrap()];
+                let (_, _, written, _) = decoder.decode_to_utf8(&bytes, &mut name, true);
+                name.truncate(written);
+                String::from_utf8(name).expect("encoding_rs writes UTF-8")
+            });
             e
         })
         .filter(|e| is_image(&e.name))
         .collect();
     v.sort_by(|a, b| path_cmp(&a.name, &b.name));
     Ok(v)
-}
-
-/// UTF-8이 아닌 이름들을 모아 한 번에 인코딩 추정 (CP949, Shift_JIS, GBK 등)
-fn guess_encoding<'a>(names: impl Iterator<Item = &'a Vec<u8>>) -> &'static encoding_rs::Encoding {
-    let mut det = chardetng::EncodingDetector::new();
-    let mut any = false;
-    for n in names {
-        det.feed(n, false);
-        det.feed(b"\n", false);
-        any = true;
-    }
-    if !any {
-        return encoding_rs::UTF_8;
-    }
-    det.feed(b"", true);
-    det.guess(None, false)
 }
 
 /// 압축파일 내부 경로 정렬: 폴더 단위로 자연 정렬, 같은 단계에서는 파일이 하위 폴더보다 먼저
@@ -276,8 +273,8 @@ pub fn path_cmp(a: &str, b: &str) -> Ordering {
 }
 
 /// 로더 스레드에서 사용하는 리더. 압축파일 핸들을 열어둔 채 재사용한다.
-pub struct Reader {
-    src: Source,
+pub struct Reader<'a> {
+    src: &'a Source,
     file: Option<File>,
     zip: Option<zip::ZipArchive<BufReader<File>>>,
     sz: Option<Arc<sevenz_rust2::Archive>>,
@@ -292,8 +289,8 @@ pub struct Reader {
 const SZ_AHEAD: usize = 24;
 const SZ_CACHE_MAX: usize = 32 << 20;
 
-impl Reader {
-    pub fn new(src: Source) -> Self {
+impl<'a> Reader<'a> {
+    pub fn new(src: &'a Source) -> Self {
         Reader {
             src,
             file: None,
@@ -306,7 +303,7 @@ impl Reader {
     }
 
     pub fn read(&mut self, idx: usize) -> io::Result<Vec<u8>> {
-        let e = self.src.entries.get(idx).ok_or_else(|| io::Error::other("index out of range"))?.clone();
+        let e = self.src.entries.get(idx).ok_or_else(|| io::Error::other("index out of range"))?;
         match self.src.kind {
             Kind::Dir => fs::read(self.src.path.join(&e.name)),
             Kind::Zip => {
@@ -320,7 +317,7 @@ impl Reader {
                 f.read_to_end(&mut buf)?;
                 Ok(buf)
             }
-            Kind::SevenZ => self.read_7z(idx, &e),
+            Kind::SevenZ => self.read_7z(idx, e),
             Kind::Tar => {
                 use std::io::{Seek, SeekFrom};
                 if self.file.is_none() {
@@ -426,38 +423,30 @@ impl SzCursor {
 
 /// 자연 정렬: "2.jpg" < "10.jpg", 대소문자 무시
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    let (mut x, mut y) = (a, b);
     loop {
-        match (x.peek().copied(), y.peek().copied()) {
+        match (x.chars().next(), y.chars().next()) {
             (None, None) => return a.cmp(b),
             (None, _) => return Ordering::Less,
             (_, None) => return Ordering::Greater,
             (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
-                let take = |it: &mut std::iter::Peekable<std::str::Chars>| {
-                    let mut s = String::new();
-                    while let Some(&ch) = it.peek() {
-                        if !ch.is_ascii_digit() {
-                            break;
-                        }
-                        s.push(ch);
-                        it.next();
-                    }
-                    s
-                };
-                let (na, nb) = (take(&mut x), take(&mut y));
-                let (ta, tb) = (na.trim_start_matches('0'), nb.trim_start_matches('0'));
+                let rest_x = x.trim_start_matches(|c: char| c.is_ascii_digit());
+                let rest_y = y.trim_start_matches(|c: char| c.is_ascii_digit());
+                let ta = x[..x.len() - rest_x.len()].trim_start_matches('0');
+                let tb = y[..y.len() - rest_y.len()].trim_start_matches('0');
                 let o = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
                 if o != Ordering::Equal {
                     return o;
                 }
+                (x, y) = (rest_x, rest_y);
             }
             (Some(c), Some(d)) => {
                 let o = c.to_lowercase().cmp(d.to_lowercase());
                 if o != Ordering::Equal {
                     return o;
                 }
-                x.next();
-                y.next();
+                x = &x[c.len_utf8()..];
+                y = &y[d.len_utf8()..];
             }
         }
     }
@@ -489,7 +478,7 @@ mod tests {
             assert!(src.entry_path(0).is_none(), "{file}");
             let names: Vec<&str> = src.entries.iter().map(|e| e.name.as_str()).collect();
             assert_eq!(names, want.iter().map(|w| w.0).collect::<Vec<_>>(), "{file}");
-            let mut r = Reader::new(src);
+            let mut r = Reader::new(&src);
             for i in [0, 2, 1, 2, 0] {
                 assert_eq!(r.read(i).unwrap(), want[i].1.as_bytes(), "{file} #{i}");
             }

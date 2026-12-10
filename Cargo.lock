@@ -1254,14 +1254,13 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lustimgview"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "ab_glyph",
  "avif-parse",
  "bytemuck",
  "chardetng",
  "embed-resource",
- "encoding_rs",
  "fast_image_resize",
  "image",
  "jxl-oxide",
