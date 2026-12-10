@@ -641,13 +641,17 @@ impl App {
             #[cfg(windows)]
             Key::Character("c" | "C") if self.mods.control_key() && !self.mods.alt_key() && !ev.repeat => {
                 if let Some(hwnd) = self.hwnd() {
-                    self.copy_image(hwnd);
+                    if shift {
+                        self.copy_file(hwnd, false);
+                    } else {
+                        self.copy_image(hwnd);
+                    }
                 }
             }
             #[cfg(windows)]
             Key::Character("x" | "X") if self.mods.control_key() && !self.mods.alt_key() && !ev.repeat => {
                 if let Some(hwnd) = self.hwnd() {
-                    self.cut_image(hwnd);
+                    self.copy_file(hwnd, true);
                 }
             }
             #[cfg(windows)]
@@ -741,14 +745,14 @@ impl App {
     fn copy_image(&mut self, hwnd: HWND) {
         let Some(d) = self.active_image() else { return };
         let (px, _) = self.anim.as_ref().and_then(|p| p.pixels(d.px.len())).unwrap_or((&d.px, 0));
-        let result = win::copy_image(hwnd, d, px, self.active_file().as_deref());
+        let result = win::copy_image(hwnd, d, px);
         self.clipboard_result(result);
     }
 
     #[cfg(windows)]
-    fn cut_image(&mut self, hwnd: HWND) {
+    fn copy_file(&mut self, hwnd: HWND, cut: bool) {
         let Some(path) = self.active_file() else { return };
-        self.clipboard_result(win::cut_file(hwnd, &path));
+        self.clipboard_result(win::copy_file(hwnd, &path, cut));
     }
 
     #[cfg(windows)]
@@ -797,8 +801,9 @@ impl App {
             Some(Playback) => self.toggle_playback(),
             Some(Help) => self.toggle_help(),
             Some(ToggleInfo) => self.toggle_info(),
-            Some(Copy) => self.copy_image(hwnd),
-            Some(Cut) => self.cut_image(hwnd),
+            Some(CopyImage) => self.copy_image(hwnd),
+            Some(CopyFile) => self.copy_file(hwnd, false),
+            Some(Cut) => self.copy_file(hwnd, true),
             Some(Recycle) => self.delete_image(hwnd, false),
             Some(Preferences) => {
                 if let Some((wheel_zoom, reset_zoom)) =
@@ -1028,6 +1033,8 @@ const HELP: &[&str] = &[
     "I                info overlay",
     #[cfg(windows)]
     "Ctrl+C / Ctrl+X  copy image / cut file",
+    #[cfg(windows)]
+    "Ctrl+Shift+C     copy file",
     #[cfg(windows)]
     "Del / Shift+Del  recycle / permanently delete",
     "Q / Esc          quit",

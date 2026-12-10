@@ -6,13 +6,16 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL, HWND, LPARAM, POINT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
+use windows_sys::Win32::Foundation::{GlobalFree, HANDLE, HWND, LPARAM, POINT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CBM_INIT, CreateDIBitmap, DIB_RGB_COLORS, DeleteObject, GetDC,
+    RGBQUAD, ReleaseDC,
+};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows_sys::Win32::System::Ole::{CF_DIB, CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_MOVE};
+use windows_sys::Win32::System::Ole::{CF_BITMAP, CF_DIB, CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_MOVE};
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW,
 };
@@ -49,7 +52,8 @@ pub enum MenuCmd {
     Playback,
     Help,
     ToggleInfo,
-    Copy,
+    CopyImage,
+    CopyFile,
     Cut,
     Recycle,
     Preferences,
@@ -89,7 +93,8 @@ pub fn context_menu(hwnd: HWND, state: MenuState) -> Option<MenuCmd> {
         Some((Archive(-1), "이전 압축파일\t[", enabled(state.archive))),
         Some((Archive(1), "다음 압축파일\t]", enabled(state.archive))),
         None,
-        Some((Copy, "이미지 복사\tCtrl+C", enabled(state.image))),
+        Some((CopyImage, "이미지 복사\tCtrl+C", enabled(state.image))),
+        Some((CopyFile, "파일 복사\tCtrl+Shift+C", enabled(state.editable))),
         Some((Cut, "파일 잘라내기\tCtrl+X", enabled(state.editable))),
         Some((Recycle, "휴지통으로 이동\tDelete", enabled(state.editable))),
         None,
@@ -124,7 +129,7 @@ pub fn context_menu(hwnd: HWND, state: MenuState) -> Option<MenuCmd> {
 
 struct ClipboardBlock {
     format: u32,
-    memory: HGLOBAL,
+    handle: HANDLE,
 }
 
 impl ClipboardBlock {
@@ -137,7 +142,7 @@ impl ClipboardBlock {
             if memory.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            let block = Self { format, memory };
+            let block = Self { format, handle: memory as HANDLE };
             let ptr = GlobalLock(memory).cast::<u8>();
             if ptr.is_null() {
                 return Err(io::Error::last_os_error());
@@ -148,13 +153,20 @@ impl ClipboardBlock {
             Ok(block)
         }
     }
+
 }
 
 impl Drop for ClipboardBlock {
     fn drop(&mut self) {
-        if !self.memory.is_null() {
-            // SAFETY: 클립보드가 소유권을 가져가지 않은 할당만 해제함
-            unsafe { GlobalFree(self.memory) };
+        if self.handle != 0 {
+            // SAFETY: 클립보드가 가져가지 않은 핸들만 할당 방식에 맞춰 해제함.
+            unsafe {
+                if self.format == u32::from(CF_BITMAP) {
+                    DeleteObject(self.handle);
+                } else {
+                    GlobalFree(self.handle as _);
+                }
+            }
         }
     }
 }
@@ -170,12 +182,12 @@ fn write_clipboard(hwnd: HWND, blocks: &mut [ClipboardBlock]) -> io::Result<()> 
                 return Err(io::Error::last_os_error());
             }
             for block in blocks {
-                if SetClipboardData(block.format, block.memory as isize) == 0 {
+                if SetClipboardData(block.format, block.handle) == 0 {
                     let err = io::Error::last_os_error();
                     EmptyClipboard();
                     return Err(err);
                 }
-                block.memory = null_mut();
+                block.handle = 0;
             }
             Ok(())
         })();
@@ -218,11 +230,11 @@ fn file_clipboard(path: &Path, effect: u32) -> io::Result<[ClipboardBlock; 2]> {
     ])
 }
 
-pub fn copy_image(hwnd: HWND, image: &Decoded, pixels: &[u32], path: Option<&Path>) -> io::Result<()> {
+fn bitmap_info(w: i32, h: i32) -> BITMAPINFO {
     let header = BITMAPINFOHEADER {
         biSize: size_of::<BITMAPINFOHEADER>() as u32,
-        biWidth: image.w as i32,
-        biHeight: -(image.h as i32),
+        biWidth: w,
+        biHeight: -h,
         biPlanes: 1,
         biBitCount: 32,
         biCompression: BI_RGB,
@@ -232,15 +244,66 @@ pub fn copy_image(hwnd: HWND, image: &Decoded, pixels: &[u32], path: Option<&Pat
         biClrUsed: 0,
         biClrImportant: 0,
     };
-    let mut blocks = vec![ClipboardBlock::new(CF_DIB.into(), header, bytemuck::cast_slice(pixels))?];
-    if let Some(files) = path.and_then(|path| file_clipboard(path, DROPEFFECT_COPY).ok()) {
-        blocks.extend(files);
+    BITMAPINFO {
+        bmiHeader: header,
+        bmiColors: [RGBQUAD { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbReserved: 0 }],
     }
-    write_clipboard(hwnd, &mut blocks)
 }
 
-pub fn cut_file(hwnd: HWND, path: &Path) -> io::Result<()> {
-    write_clipboard(hwnd, &mut file_clipboard(path, DROPEFFECT_MOVE)?)
+fn image_clipboard(hwnd: HWND, w: u32, h: u32, pixels: &[u32]) -> io::Result<ClipboardBlock> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid clipboard bitmap dimensions");
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) != pixels.len() as u64 {
+        return Err(invalid());
+    }
+    let info = bitmap_info(i32::try_from(w).map_err(|_| invalid())?, i32::try_from(h).map_err(|_| invalid())?);
+    // SAFETY: 각 줄은 32비트 픽셀이며 위에서 버퍼가 헤더의 크기와 일치하는지 확인함.
+    let bitmap = unsafe {
+        let dc = GetDC(hwnd);
+        if dc == 0 {
+            0
+        } else {
+            let bitmap = CreateDIBitmap(dc, &info.bmiHeader, CBM_INIT as u32, pixels.as_ptr().cast(), &info, DIB_RGB_COLORS);
+            ReleaseDC(hwnd, dc);
+            bitmap
+        }
+    };
+    if bitmap == 0 {
+        ClipboardBlock::new(CF_DIB.into(), info.bmiHeader, bytemuck::cast_slice(pixels))
+    } else {
+        // CF_DIB과 CF_DIBV5는 Windows가 필요할 때 변환함.
+        Ok(ClipboardBlock { format: CF_BITMAP.into(), handle: bitmap })
+    }
+}
+
+pub fn copy_image(hwnd: HWND, image: &Decoded, pixels: &[u32]) -> io::Result<()> {
+    write_clipboard(hwnd, &mut [image_clipboard(hwnd, image.w, image.h, pixels)?])
+}
+
+pub fn copy_file(hwnd: HWND, path: &Path, cut: bool) -> io::Result<()> {
+    let effect = if cut { DROPEFFECT_MOVE } else { DROPEFFECT_COPY };
+    write_clipboard(hwnd, &mut file_clipboard(path, effect)?)
+}
+
+#[cfg(test)]
+#[test]
+fn native_clipboard_bitmap_preserves_rows_and_colors() {
+    use windows_sys::Win32::Graphics::Gdi::GetDIBits;
+
+    let pixels = [0xff0000, 0x0000ff, 0x00ff00, 0xffffff];
+    let block = image_clipboard(0, 2, 2, &pixels).unwrap();
+    assert_eq!(block.format, u32::from(CF_BITMAP));
+    let mut result = [0u32; 4];
+    let mut info = bitmap_info(2, 2);
+    // SAFETY: 2×2 32비트 비트맵을 같은 크기의 버퍼로 읽음.
+    let lines = unsafe {
+        let dc = GetDC(0);
+        assert_ne!(dc, 0);
+        let lines = GetDIBits(dc, block.handle, 0, 2, result.as_mut_ptr().cast(), &mut info, DIB_RGB_COLORS);
+        ReleaseDC(0, dc);
+        lines
+    };
+    assert_eq!(lines, 2);
+    assert_eq!(result.map(|pixel| pixel & 0xffffff), pixels);
 }
 
 pub fn editable_file(path: &Path) -> bool {
