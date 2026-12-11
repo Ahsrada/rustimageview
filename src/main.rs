@@ -245,6 +245,7 @@ fn ease(t: f64) -> f64 {
 }
 /// 전환 중 프레임 간격 상한 (~120fps)
 const FRAME_MIN: Duration = Duration::from_millis(8);
+const STARTUP_WAIT: Duration = Duration::from_millis(100);
 
 const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
 const CLICK_DISTANCE: f64 = 4.0; // 논리 픽셀
@@ -282,8 +283,15 @@ struct Geo {
     wh: u32,
 }
 
+enum Startup {
+    Waiting(Instant),
+    Loading,
+    Done,
+}
+
 struct App {
     proxy: EventLoopProxy<UserEvent>,
+    startup: Startup,
     window: Option<Rc<Window>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
     src: Source,
@@ -321,6 +329,7 @@ impl App {
     fn new(proxy: EventLoopProxy<UserEvent>, path: PathBuf) -> Self {
         let mut app = App {
             proxy,
+            startup: Startup::Waiting(Instant::now() + STARTUP_WAIT),
             window: None,
             surface: None,
             src: Source { kind: source::Kind::Dir, path: PathBuf::new(), entries: Vec::new() },
@@ -830,10 +839,10 @@ impl App {
 
     // ───────────── 렌더링 ─────────────
 
-    fn draw(&mut self) {
-        let Some(win) = self.window.clone() else { return };
+    fn draw(&mut self, show_window: bool) -> bool {
+        let Some(win) = self.window.clone() else { return false };
         let size = win.inner_size();
-        let (Some(nw), Some(nh)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
+        let (Some(nw), Some(nh)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return false };
         let (ww, wh) = (size.width, size.height);
 
         // 현재 인덱스가 로드됐으면 표시 이미지 교체
@@ -867,11 +876,11 @@ impl App {
         self.last_geo = geo;
         let (vx, vy) = geo.map(|g| self.view_origin(&g)).unwrap_or_default();
 
-        let Some(surface) = self.surface.as_mut() else { return };
+        let Some(surface) = self.surface.as_mut() else { return false };
         if surface.resize(nw, nh).is_err() {
-            return;
+            return false;
         }
-        let Ok(mut buf) = surface.buffer_mut() else { return };
+        let Ok(mut buf) = surface.buffer_mut() else { return false };
         buf.fill(BG);
 
         let generation = self.generation;
@@ -994,6 +1003,13 @@ impl App {
                 n,
                 if loading { "  ·  loading…" } else { "" }
             ));
+        } else if let Some(Err(e)) = current {
+            lines.push(format!("error: {e}"));
+        } else if matches!(self.startup, Startup::Loading) && current.is_none() {
+            lines.push("Loading…".into());
+        }
+        if n == 0 || current.is_some() {
+            self.startup = Startup::Done;
         }
         let exif = match current {
             Some(Ok(d)) if self.settings.show_exif => d.exif.as_slice(),
@@ -1014,8 +1030,11 @@ impl App {
             let width = box_width(&mut self.text, HELP.iter().copied(), scale);
             draw_box(&mut self.text, &mut buf, size, HELP, scale, width, None);
         }
+        if show_window {
+            win.set_visible(true);
+        }
         win.pre_present_notify();
-        let _ = buf.present();
+        buf.present().is_ok()
     }
 }
 
@@ -1129,6 +1148,7 @@ impl ApplicationHandler<UserEvent> for App {
         });
         let mut attrs = Window::default_attributes()
             .with_title("lustimgview")
+            .with_visible(false)
             .with_inner_size(LogicalSize::new(cfg.window_width, cfg.window_height))
             .with_maximized(cfg.maximized)
             .with_fullscreen(cfg.fullscreen.then_some(Fullscreen::Borderless(None)));
@@ -1157,10 +1177,23 @@ impl ApplicationHandler<UserEvent> for App {
         }
         self.window = Some(win);
         self.update_title();
-        self.redraw();
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if let Startup::Waiting(deadline) = self.startup {
+            let loading = self.src.len() != 0 && !self.cache.contains_key(&self.cur);
+            if loading && Instant::now() < deadline {
+                el.set_control_flow(ControlFlow::WaitUntil(deadline));
+                return;
+            }
+            self.startup = if loading { Startup::Loading } else { Startup::Done };
+            if !self.draw(true) {
+                if let Some(win) = &self.window {
+                    win.set_visible(true);
+                    self.redraw();
+                }
+            }
+        }
         #[cfg(all(unix, not(target_os = "macos")))]
         if let Some(d) = &mut self.dnd {
             d.dispatch();
@@ -1224,7 +1257,9 @@ impl ApplicationHandler<UserEvent> for App {
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
-            WindowEvent::RedrawRequested => self.draw(),
+            WindowEvent::RedrawRequested if !matches!(self.startup, Startup::Waiting(_)) => {
+                self.draw(false);
+            }
             WindowEvent::Resized(size) => {
                 if let Some(w) = self.window.as_ref().filter(|w| !w.is_maximized() && w.fullscreen().is_none()) {
                     let l = size.to_logical::<f64>(w.scale_factor());
