@@ -167,16 +167,21 @@ fn decode_jxl(data: &[u8], exif: &mut Vec<String>) -> Result<Out, String> {
         }
     }
     let render = img.render_frame(0).map_err(|e| e.to_string())?;
+    // Render가 출력 평면을 소유하므로 디코더 캐시는 픽셀 변환 전에 해제함.
+    drop(img);
     let mut stream = render.stream();
     let (w, h, c) = (stream.width(), stream.height(), stream.channels() as usize);
-    let mut buf = vec![0u8; w as usize * h as usize * c];
-    stream.write_to_buffer(&mut buf);
-    let px = match c {
-        1 => buf.iter().map(|&v| rgb(v, v, v)).collect(),
-        2 => buf.chunks_exact(2).map(|p| blend(p[0], p[0], p[0], p[1])).collect(),
-        3 => buf.chunks_exact(3).map(|p| rgb(p[0], p[1], p[2])).collect(),
-        _ => buf.chunks_exact(c).map(|p| blend(p[0], p[1], p[2], p[3])).collect(),
-    };
+    let mut px = Vec::with_capacity(w as usize * h as usize);
+    let mut row = vec![0u8; w as usize * c];
+    for _ in 0..h {
+        stream.write_to_buffer(&mut row);
+        match c {
+            1 => px.extend(row.iter().map(|&v| rgb(v, v, v))),
+            2 => px.extend(row.chunks_exact(2).map(|p| blend(p[0], p[0], p[0], p[1]))),
+            3 => px.extend(row.chunks_exact(3).map(|p| rgb(p[0], p[1], p[2]))),
+            _ => px.extend(row.chunks_exact(c).map(|p| blend(p[0], p[1], p[2], p[3]))),
+        }
+    }
     Ok((w, h, px, "JXL".into()))
 }
 
