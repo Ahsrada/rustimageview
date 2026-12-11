@@ -37,6 +37,8 @@ pub const ASSOC_GROUPS: &[(&str, &[&str])] = &[
     ("CBZ", &["cbz"]),
     ("CB7", &["cb7"]),
     ("CBT", &["cbt"]),
+    // 맨 뒤에 둠: 순서가 아이콘 리소스 ID라 중간에 넣으면 기존 연결의 아이콘이 밀림
+    ("HEIC", &["heic", "heif"]),
 ];
 
 pub fn ext_of(name: &str) -> String {
