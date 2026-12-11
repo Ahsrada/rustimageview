@@ -3,6 +3,7 @@
 use std::io::Cursor;
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
+use std::thread;
 
 use rav1d::include::dav1d::data::Dav1dData;
 use rav1d::include::dav1d::dav1d::{Dav1dContext, Dav1dSettings};
@@ -25,13 +26,14 @@ const EAGAIN: i32 = 11;
 
 pub fn decode(data: &[u8]) -> Result<Out, String> {
     let avif = avif_parse::read_avif(&mut Cursor::new(data)).map_err(|e| format!("avif: {e}"))?;
-    let color = Pic::decode(&avif.primary_item)?;
+    let threads = thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let color = Pic::decode(&avif.primary_item, threads)?;
     let alpha = match &avif.alpha_item {
-        Some(a) => Some(Pic::decode(a)?),
+        Some(a) => Some(Pic::decode(a, threads)?),
         None => None,
     };
     let (w, h) = (color.w(), color.h());
-    let px = to_rgb(&color, alpha.as_ref(), avif.premultiplied_alpha);
+    let px = to_rgb(&color, alpha.as_ref(), avif.premultiplied_alpha, threads);
     Ok((w as u32, h as u32, px, "AVIF".into()))
 }
 
@@ -46,13 +48,13 @@ impl Drop for Pic {
 }
 
 impl Pic {
-    fn decode(obu: &[u8]) -> Result<Pic, String> {
+    fn decode(obu: &[u8], threads: usize) -> Result<Pic, String> {
         // SAFETY: dav1d C API 사용 규약을 따름 (설정 초기화 → open → send/get → unref/close)
         unsafe {
             let mut s = MaybeUninit::<Dav1dSettings>::uninit();
             dav1d_default_settings(NonNull::new(s.as_mut_ptr()).unwrap());
             let mut s = s.assume_init();
-            s.n_threads = 1; // 메모리 절약: 정지 이미지는 단일 스레드로 충분
+            s.n_threads = threads as i32;
             s.max_frame_delay = 1;
             s.frame_size_limit = crate::decode::MAX_PIXELS as u32;
             let mut ctx: Option<Dav1dContext> = None;
@@ -106,37 +108,59 @@ impl Pic {
     }
 
     /// plane(0=Y,1=U,2=V)의 한 행 (len: 그 plane의 실제 폭)
-    fn row(&self, plane: usize, y: usize, len: usize) -> Row<'_> {
+    fn row(&self, plane: usize, y: usize, len: usize) -> Samples<'_> {
         let stride = self.0.stride[(plane > 0) as usize];
         let base = self.0.data[plane].map(|p| p.as_ptr() as *const u8).unwrap_or(std::ptr::null());
         // SAFETY: dav1d가 보장하는 plane 크기 범위 내 접근 (호출부에서 y/x 범위 제한)
         unsafe {
             let p = base.offset(stride * y as isize);
             if self.hbd() {
-                Row::U16(std::slice::from_raw_parts(p as *const u16, len))
+                Samples::U16(std::slice::from_raw_parts(p as *const u16, len))
             } else {
-                Row::U8(std::slice::from_raw_parts(p, len))
+                Samples::U8(std::slice::from_raw_parts(p, len))
             }
         }
     }
+
+    /// Borrow a whole plane so conversion workers can read its rows independently.
+    fn planes420(&self) -> [Samples<'_>; 3] {
+        let (w, h) = (self.w(), self.h());
+        std::array::from_fn(|plane| {
+            let (width, height) = if plane == 0 { (w, h) } else { (w.div_ceil(2), h.div_ceil(2)) };
+            let stride = self.0.stride[usize::from(plane > 0)] as usize;
+            let base = self.0.data[plane].unwrap();
+            // SAFETY: The default rav1d allocator provides positive strides and
+            // initialized padding. The borrowed span ends at the final visible
+            // sample, and the picture stays alive until the workers finish.
+            unsafe {
+                if self.hbd() {
+                    let len = (height - 1) * (stride / 2) + width;
+                    Samples::U16(std::slice::from_raw_parts(base.as_ptr().cast(), len))
+                } else {
+                    let len = (height - 1) * stride + width;
+                    Samples::U8(std::slice::from_raw_parts(base.as_ptr().cast(), len))
+                }
+            }
+        })
+    }
 }
 
-enum Row<'a> {
+enum Samples<'a> {
     U8(&'a [u8]),
     U16(&'a [u16]),
 }
 
-impl Row<'_> {
+impl Samples<'_> {
     #[inline]
     fn get(&self, x: usize) -> f32 {
         match self {
-            Row::U8(r) => r[x] as f32,
-            Row::U16(r) => r[x] as f32,
+            Samples::U8(r) => r[x] as f32,
+            Samples::U16(r) => r[x] as f32,
         }
     }
 }
 
-fn to_rgb(c: &Pic, alpha: Option<&Pic>, premul: bool) -> Vec<u32> {
+fn to_rgb(c: &Pic, alpha: Option<&Pic>, premul: bool, threads: usize) -> Vec<u32> {
     let (w, h) = (c.w(), c.h());
     let max = ((1u32 << c.0.p.bpc) - 1) as f32;
     // SAFETY: seq_hdr는 picture가 살아있는 동안 유효
@@ -168,6 +192,27 @@ fn to_rgb(c: &Pic, alpha: Option<&Pic>, premul: bool) -> Vec<u32> {
         (16.0 * s, 1.0 / (219.0 * s), 1.0 / (224.0 * s))
     };
     let half = (max + 1.0) / 2.0;
+    if layout == DAV1D_PIXEL_LAYOUT_I420 && !identity && alpha.is_none() {
+        let chroma = |u: f32, v: f32| {
+            let pb = (u - half) * cscale;
+            let pr = (v - half) * cscale;
+            (2.0 * (1.0 - kr) * pr, 2.0 * (1.0 - kb) * pb)
+        };
+        let pack = |luma: f32, (dr, db): (f32, f32)| {
+            let yv = ((luma - yoff) * yscale).clamp(0.0, 1.0);
+            let r = yv + dr;
+            let b = yv + db;
+            // Keep the generic path's operations and rounding order.
+            let g = (yv - kr * r - kb * b) / kg;
+            let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+            ch(r) << 16 | ch(g) << 8 | ch(b)
+        };
+        return match c.planes420() {
+            [Samples::U8(y), Samples::U8(u), Samples::U8(v)] => rgb420(c, [y, u, v], threads, chroma, pack),
+            [Samples::U16(y), Samples::U16(u), Samples::U16(v)] => rgb420(c, [y, u, v], threads, chroma, pack),
+            _ => unreachable!("rav1d uses the same sample type for every plane"),
+        };
+    }
     let amax = alpha.map(|a| ((1u32 << a.0.p.bpc) - 1) as f32).unwrap_or(1.0);
     let afull = alpha
         .and_then(|a| a.0.seq_hdr.map(|s| unsafe { s.as_ref().color_range != 0 }))
@@ -219,4 +264,52 @@ fn to_rgb(c: &Pic, alpha: Option<&Pic>, premul: bool) -> Vec<u32> {
         }
     }
     out
+}
+
+fn rgb420<P: Copy + Into<f32> + Sync>(
+    c: &Pic,
+    [ys, us, vs]: [&[P]; 3],
+    threads: usize,
+    chroma: impl Fn(f32, f32) -> (f32, f32) + Sync,
+    pack: impl Fn(f32, (f32, f32)) -> u32 + Sync,
+) -> Vec<u32> {
+    let (w, h) = (c.w(), c.h());
+    let cw = w.div_ceil(2);
+    let [y_stride, uv_stride] = c.0.stride.map(|s| s as usize / std::mem::size_of::<P>());
+    let render = |first_y: usize, output: &mut [u32]| {
+        for (pair, out) in output.chunks_mut(2 * w).enumerate() {
+            let y = first_y + pair * 2;
+            let (out0, out1) = out.split_at_mut(w);
+            let in0 = &ys[y * y_stride..][..w];
+            let in1 = if out1.is_empty() { &[] } else { &ys[(y + 1) * y_stride..][..w] };
+            let uv = (y / 2) * uv_stride;
+            let u = &us[uv..][..cw];
+            let v = &vs[uv..][..cw];
+            let mut row1 = out1.chunks_mut(2).zip(in1.chunks(2));
+            for ((out, luma), (&u, &v)) in out0.chunks_mut(2).zip(in0.chunks(2)).zip(u.iter().zip(v)) {
+                let delta = chroma(u.into(), v.into());
+                for (pixel, &luma) in out.iter_mut().zip(luma) {
+                    *pixel = pack(luma.into(), delta);
+                }
+                if let Some((out, luma)) = row1.next() {
+                    for (pixel, &luma) in out.iter_mut().zip(luma) {
+                        *pixel = pack(luma.into(), delta);
+                    }
+                }
+            }
+        }
+    };
+    let mut output = vec![0; w * h];
+    if threads > 1 && output.len() >= 1_048_576 && h > 2 {
+        // Split on a 2-row boundary so a chroma sample is computed once.
+        let band = h.div_ceil(4) * 2;
+        let (first, second) = output.split_at_mut(w * band);
+        thread::scope(|scope| {
+            scope.spawn(|| render(band, second));
+            render(0, first);
+        });
+    } else {
+        render(0, &mut output);
+    }
+    output
 }
