@@ -40,16 +40,22 @@ const SCALE_CACHE_MAX_PX: u64 = 16_000_000;
 type Loaded = Arc<Result<Decoded, String>>;
 
 enum UserEvent {
-    Loaded { generation: u64, idx: usize, img: Loaded },
+    /// full: 원본 요청 ID (None이면 맞춤용 요청)
+    Loaded { generation: u64, idx: usize, img: Loaded, full: Option<u64> },
     #[cfg(all(unix, not(target_os = "macos")))]
     Dropped(Option<PathBuf>, wayland_client::protocol::wl_data_offer::WlDataOffer),
 }
 
 // ───────────────────────── 백그라운드 로더 ─────────────────────────
 
+/// (장 번호, 원본 요청 ID). ID가 없으면 맞춤 보기용(큰 JPEG은 축소본)
+type Job = (usize, Option<u64>);
+
 struct LoaderState {
-    queue: VecDeque<usize>,
-    inflight: Option<usize>,
+    queue: VecDeque<Job>,
+    inflight: Option<Job>,
+    /// 맞춤 축소본 크기를 정할 창 크기 (물리 픽셀)
+    viewport: Option<(u32, u32)>,
     stop: bool,
 }
 
@@ -58,16 +64,16 @@ struct Loader {
 }
 
 impl Loader {
-    fn new(src: Source, generation: u64, proxy: EventLoopProxy<UserEvent>) -> Self {
+    fn new(src: Source, generation: u64, viewport: Option<(u32, u32)>, proxy: EventLoopProxy<UserEvent>) -> Self {
         let shared = Arc::new((
-            Mutex::new(LoaderState { queue: VecDeque::new(), inflight: None, stop: false }),
+            Mutex::new(LoaderState { queue: VecDeque::new(), inflight: None, viewport, stop: false }),
             Condvar::new(),
         ));
         let sh = shared.clone();
         thread::spawn(move || {
             let mut reader = source::Reader::new(&src);
             loop {
-                let idx = {
+                let (idx, full) = {
                     let (m, cv) = &*sh;
                     let mut st = m.lock().unwrap();
                     loop {
@@ -81,12 +87,19 @@ impl Loader {
                         st = cv.wait(st).unwrap();
                     }
                 };
-                let res = reader
-                    .read(idx)
-                    .map_err(|e| e.to_string())
-                    .and_then(|d| decode::decode(d, &src.entries[idx].name));
+                let name = &src.entries[idx].name;
+                let res = reader.read(idx).map_err(|e| e.to_string()).and_then(|d| match full {
+                    Some(_) => decode::decode(d, name),
+                    None => decode::decode_fit(d, name, || {
+                        // 창이 아직 안 만들어졌으면 잠깐 기다림 (시작 직후)
+                        let (m, cv) = &*sh;
+                        let st = m.lock().unwrap();
+                        let st = cv.wait_timeout_while(st, Duration::from_secs(1), |s| s.viewport.is_none() && !s.stop);
+                        st.unwrap().0.viewport
+                    }),
+                });
                 sh.0.lock().unwrap().inflight = None;
-                if proxy.send_event(UserEvent::Loaded { generation, idx, img: Arc::new(res) }).is_err() {
+                if proxy.send_event(UserEvent::Loaded { generation, idx, img: Arc::new(res), full }).is_err() {
                     return;
                 }
             }
@@ -99,7 +112,20 @@ impl Loader {
         let (m, cv) = &*self.shared;
         let mut st = m.lock().unwrap();
         let inflight = st.inflight;
-        st.queue = want.iter().copied().filter(|&i| Some(i) != inflight).collect();
+        st.queue = want.iter().map(|&i| (i, None)).filter(|&j| Some(j) != inflight).collect();
+        cv.notify_one();
+    }
+
+    /// 현재 장 원본은 맨 앞에
+    fn request_full(&self, idx: usize, id: u64) {
+        let (m, cv) = &*self.shared;
+        m.lock().unwrap().queue.push_front((idx, Some(id)));
+        cv.notify_one();
+    }
+
+    fn set_viewport(&self, v: (u32, u32)) {
+        let (m, cv) = &*self.shared;
+        m.lock().unwrap().viewport = Some(v);
         cv.notify_one();
     }
 }
@@ -299,14 +325,19 @@ struct App {
     cur: usize,
     generation: u64,
     loader: Option<Loader>,
+    viewport: Option<(u32, u32)>,
+    /// 맞춤본(cache)은 장 ±1, 원본은 확대 중인 현재 장만
     cache: HashMap<usize, Loaded>,
+    /// (장, 요청 ID, 결과). 확대해서 축소본 해상도를 넘으면 요청, 맞춤으로 돌아오거나 장을 넘기면 해제
+    full: Option<(usize, u64, Option<Loaded>)>,
+    req_id: u64,
     shown: Option<(usize, Loaded)>,
     anim: Option<Player>,
     zoom: Zoom,
     ox: f64,
     oy: f64,
     place: Option<Place>,
-    scaled: Option<((u64, usize, u32, u32, u64), Vec<u32>)>,
+    scaled: Option<((u64, usize, u32, u32, u64, u32), Vec<u32>)>,
     resizer: fir::Resizer,
     settings: Settings,
     help: bool,
@@ -351,7 +382,10 @@ impl App {
             cur: 0,
             generation: 0,
             loader: None,
+            viewport: None,
             cache: HashMap::new(),
+            full: None,
+            req_id: 0,
             shown: None,
             anim: None,
             zoom: Zoom::Fit,
@@ -395,8 +429,9 @@ impl App {
         self.finish_zoom();
         self.generation += 1;
         self.loader = None; // 이전 인덱스로 요청한 작업은 더 이상 사용하지 않음
-        self.loader = Some(Loader::new(self.src.clone(), self.generation, self.proxy.clone()));
+        self.loader = Some(Loader::new(self.src.clone(), self.generation, self.viewport, self.proxy.clone()));
         self.cache.clear();
+        self.full = None;
         self.shown = None;
         self.anim = None;
         self.scaled = None;
@@ -468,6 +503,44 @@ impl App {
     fn redraw(&self) {
         if let Some(w) = &self.window {
             w.request_redraw();
+        }
+    }
+
+    fn set_viewport(&mut self, w: u32, h: u32) {
+        if w > 0 && h > 0 {
+            self.viewport = Some((w, h));
+            if let Some(l) = &self.loader {
+                l.set_viewport((w, h));
+            }
+        }
+    }
+
+    /// 확대해서 현재 장 축소본의 해상도를 넘으면 원본을 요청, 필요 없어지면 해제
+    fn update_full(&mut self, ww: u32, wh: u32) {
+        if let Some(old) = self.full.as_ref().map(|f| f.0).filter(|&i| i != self.cur) {
+            self.full = None;
+            // 새 장을 기다리며 이전 장을 계속 보여줄 때도 원본 대신 축소본으로
+            if let (Some((i, _)), Some(r)) = (&self.shown, self.cache.get(&old)) {
+                if *i == old {
+                    self.shown = Some((old, r.clone()));
+                }
+            }
+        }
+        let Some(Ok(d)) = self.cache.get(&self.cur).map(|r| r.as_ref()) else { return };
+        if d.pw == d.w {
+            return;
+        }
+        let new_page = self.shown.as_ref().map(|s| s.0) != Some(self.cur);
+        let zoom = if new_page && self.place.is_some() && self.settings.reset_zoom_on_navigation { Zoom::Fit } else { self.zoom };
+        let target = self.zoom_anim.as_ref().map_or_else(|| scale_for_mode(zoom, d.w, d.h, ww, wh), |z| z.s1);
+        if target <= d.pw as f64 / d.w as f64 + 1e-9 {
+            self.full = None;
+        } else if self.full.is_none() {
+            self.req_id += 1;
+            self.full = Some((self.cur, self.req_id, None));
+            if let Some(l) = &self.loader {
+                l.request_full(self.cur, self.req_id);
+            }
         }
     }
 
@@ -765,8 +838,16 @@ impl App {
     #[cfg(windows)]
     fn copy_image(&mut self, hwnd: HWND) {
         let Some(d) = self.active_image() else { return };
-        let (px, _) = self.anim.as_ref().and_then(|p| p.pixels(d.px.len())).unwrap_or((&d.px, 0));
-        let result = win::copy_image(hwnd, d, px);
+        let result = if d.pw != d.w {
+            // 맞춤 축소본이면 원본을 다시 읽어 복사
+            source::Reader::new(&self.src)
+                .read(self.cur)
+                .and_then(|data| decode::decode(data, &self.src.entries[self.cur].name).map_err(std::io::Error::other))
+                .and_then(|full| win::copy_image(hwnd, &full, &full.px))
+        } else {
+            let (px, _) = self.anim.as_ref().and_then(|p| p.pixels(d.px.len())).unwrap_or((&d.px, 0));
+            win::copy_image(hwnd, d, px)
+        };
         self.clipboard_result(result);
     }
 
@@ -860,9 +941,16 @@ impl App {
         let (Some(nw), Some(nh)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return false };
         let (ww, wh) = (size.width, size.height);
 
-        // 현재 인덱스가 로드됐으면 표시 이미지 교체
-        if let Some(img) = self.cache.get(&self.cur).cloned() {
-            if self.shown.as_ref().map(|(i, _)| *i) != Some(self.cur) {
+        self.update_full(ww, wh);
+        // 현재 인덱스가 로드됐으면 표시 이미지 교체 (원본이 와 있으면 원본)
+        let full = self.full.as_ref().filter(|f| f.0 == self.cur).and_then(|f| f.2.clone()).filter(|r| r.is_ok());
+        if let Some(img) = full.or_else(|| self.cache.get(&self.cur).cloned()) {
+            if let Some((_, shown)) = self.shown.as_ref().filter(|(i, _)| *i == self.cur) {
+                // 같은 장의 해상도만 바뀜: 배율·위치·애니메이션은 그대로
+                if !Arc::ptr_eq(shown, &img) {
+                    self.shown = Some((self.cur, img));
+                }
+            } else {
                 self.anim = img.as_ref().as_ref().ok().and_then(|d| d.anim.as_ref()).map(Player::start);
                 self.shown = Some((self.cur, img));
                 if let Some(p) = self.place.take() {
@@ -915,17 +1003,19 @@ impl App {
                 let ch = (g.sh as usize - sy0).min(wh as usize - dy0);
                 let ww = ww as usize;
 
-                let direct = g.sw == d.w && g.sh == d.h;
+                let direct = g.sw == d.pw && g.sh == d.ph;
                 let cacheable = (g.sw as u64) * (g.sh as u64) <= SCALE_CACHE_MAX_PX;
-                if direct || (cacheable && !fast) {
+                // 축소본을 그 해상도 이상으로 확대 중 (원본 대기): 큰 캐시 없이 nearest
+                let coarse = d.pw < d.w && g.s > d.pw as f64 / d.w as f64 + 1e-9;
+                if direct || (cacheable && !fast && !coarse) {
                     let src: &[u32] = if direct {
                         px
                     } else {
-                        let key = (generation, *idx, g.sw, g.sh, serial);
+                        let key = (generation, *idx, g.sw, g.sh, serial, d.pw);
                         if frame.as_ref().map(|(k, _)| *k) != Some(key) {
                             let v = match &d.svg {
                                 Some(t) => decode::render_svg(t, g.sw, g.sh),
-                                None => resize(&mut self.resizer, px, d.w, d.h, g.sw, g.sh),
+                                None => resize(&mut self.resizer, px, d.pw, d.ph, g.sw, g.sh),
                             };
                             frame = Some((key, v));
                         }
@@ -945,13 +1035,14 @@ impl App {
                         buf[t..t + cw].copy_from_slice(&v[y * cw..(y + 1) * cw]);
                     }
                 } else {
-                    // 아주 큰 확대: nearest 실시간 샘플링 (메모리 절약)
+                    // 아주 큰 확대: nearest 실시간 샘플링 (메모리 절약). 원본 좌표 → 버퍼 좌표
+                    let (kx, ky) = (d.pw as f64 / d.w as f64 / g.s, d.ph as f64 / d.h as f64 / g.s);
                     let xmap: Vec<usize> = (0..cw)
-                        .map(|i| (((sx0 + i) as f64 + 0.5) / g.s).min(d.w as f64 - 1.0) as usize)
+                        .map(|i| (((sx0 + i) as f64 + 0.5) * kx).min(d.pw as f64 - 1.0) as usize)
                         .collect();
                     for y in 0..ch {
-                        let sy = (((sy0 + y) as f64 + 0.5) / g.s).min(d.h as f64 - 1.0) as usize;
-                        let row = &px[sy * d.w as usize..];
+                        let sy = (((sy0 + y) as f64 + 0.5) * ky).min(d.ph as f64 - 1.0) as usize;
+                        let row = &px[sy * d.pw as usize..];
                         let t = (dy0 + y) * ww + dx0;
                         for (o, &sx) in buf[t..t + cw].iter_mut().zip(&xmap) {
                             *o = row[sx];
@@ -1012,11 +1103,12 @@ impl App {
                 ),
                 _ => String::new(),
             };
+            let sharpening = self.full.as_ref().is_some_and(|f| f.0 == self.cur && f.2.is_none());
             lines.push(format!(
                 "{} / {}  ·  {pct} ({zoom}){anim}{}",
                 self.cur + 1,
                 n,
-                if loading { "  ·  loading…" } else { "" }
+                if loading || sharpening { "  ·  loading…" } else { "" }
             ));
         } else if let Some(Err(e)) = current {
             lines.push(format!("error: {e}"));
@@ -1184,6 +1276,8 @@ impl ApplicationHandler<UserEvent> for App {
             attrs.with_name("lustimgview", "lustimgview")
         };
         let win = Rc::new(el.create_window(attrs).expect("window"));
+        let size = win.inner_size();
+        self.set_viewport(size.width, size.height);
         let ctx = softbuffer::Context::new(win.clone()).expect("softbuffer context");
         self.surface = Some(softbuffer::Surface::new(&ctx, win.clone()).expect("softbuffer surface"));
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -1246,7 +1340,18 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, _el: &ActiveEventLoop, ev: UserEvent) {
         let (generation, idx, img) = match ev {
-            UserEvent::Loaded { generation, idx, img } => (generation, idx, img),
+            UserEvent::Loaded { generation, idx, img, full: None } => (generation, idx, img),
+            UserEvent::Loaded { generation, idx, img, full: Some(id) } => {
+                // 기다리던 원본만 받음 (맞춤 복귀·장 이동·소스 변경 후 도착한 것은 버림)
+                if let Some(f) = self.full.as_mut().filter(|f| generation == self.generation && f.0 == idx && f.1 == id) {
+                    if let Err(e) = img.as_ref() {
+                        self.status = Some(format!("원본: {e}"));
+                    }
+                    f.2 = Some(img);
+                    self.redraw();
+                }
+                return;
+            }
             #[cfg(all(unix, not(target_os = "macos")))]
             UserEvent::Dropped(path, offer) => {
                 if let Some(d) = &self.dnd {
@@ -1276,6 +1381,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.draw(false);
             }
             WindowEvent::Resized(size) => {
+                self.set_viewport(size.width, size.height);
                 if let Some(w) = self.window.as_ref().filter(|w| !w.is_maximized() && w.fullscreen().is_none()) {
                     let l = size.to_logical::<f64>(w.scale_factor());
                     (self.settings.window_width, self.settings.window_height) = (l.width, l.height);
@@ -1398,13 +1504,23 @@ mod tests {
         let t0 = Instant::now();
         for (i, e) in src.entries.iter().enumerate() {
             let t = Instant::now();
-            let res = r.read(i).map_err(|e| e.to_string()).and_then(|d| crate::decode::decode(d, &e.name));
+            // PROBE_FIT=1280x900: 앱처럼 맞춤 보기용으로 디코딩
+            let fit = std::env::var("PROBE_FIT").ok().and_then(|v| {
+                let (w, h) = v.split_once('x')?;
+                Some((w.parse().ok()?, h.parse().ok()?))
+            });
+            let res = r.read(i).map_err(|e| e.to_string()).and_then(|d| match fit {
+                Some(v) => crate::decode::decode_fit(d, &e.name, || Some(v)),
+                None => crate::decode::decode(d, &e.name),
+            });
             match res {
                 Ok(d) => println!(
-                    "{:<24} {}x{} {:<5} {:>8}B anim={} {:?}",
+                    "{:<24} {}x{} ({}x{}) {:<5} {:>8}B anim={} {:?}",
                     e.name,
                     d.w,
                     d.h,
+                    d.pw,
+                    d.ph,
                     d.format,
                     d.bytes,
                     d.anim.is_some(),

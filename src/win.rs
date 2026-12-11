@@ -279,7 +279,7 @@ fn image_clipboard(hwnd: HWND, w: u32, h: u32, pixels: &[u32]) -> io::Result<Cli
 }
 
 pub fn copy_image(hwnd: HWND, image: &Decoded, pixels: &[u32]) -> io::Result<()> {
-    write_clipboard(hwnd, &mut [image_clipboard(hwnd, image.w, image.h, pixels)?])
+    write_clipboard(hwnd, &mut [image_clipboard(hwnd, image.pw, image.ph, pixels)?])
 }
 
 pub fn copy_file(hwnd: HWND, path: &Path, cut: bool) -> io::Result<()> {
