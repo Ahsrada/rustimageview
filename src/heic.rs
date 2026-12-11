@@ -29,8 +29,8 @@ mod tests {
 
     #[test]
     fn decodes_primary_heic_and_composites_alpha() {
-        for name in ["nested/alpha.HEIC", "alpha.HeIf"] {
-            assert!(source::is_image(name));
+        // 확장자가 틀려도 ftyp 브랜드로 판별
+        for name in ["nested/alpha.HEIC", "alpha.HeIf", "renamed.jpg"] {
             let image = decode::decode(SAMPLE.to_vec(), name).unwrap();
             assert_eq!((image.w, image.h), (256, 256));
             assert_eq!(image.px.len(), 256 * 256);
@@ -39,6 +39,11 @@ mod tests {
             assert_eq!(image.px[128 * 256 + 16], decode::BG);
             assert_eq!(image.px[128 * 256 + 80], 0x521212);
         }
+    }
+
+    #[test]
+    fn heic_extensions_are_images() {
+        assert!(source::is_image("nested/alpha.HEIC") && source::is_image("alpha.HeIf"));
     }
 
     #[test]

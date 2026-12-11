@@ -46,8 +46,11 @@ pub fn decode(data: Vec<u8>, name: &str) -> Result<Decoded, String> {
         let out = crate::avif::decode(&data)?;
         exif = crate::metadata::from_container(&data);
         out
-    } else if matches!(ext.as_str(), "heic" | "heif") {
-        crate::heic::decode(&data)?
+    } else if matches!(ext.as_str(), "heic" | "heif") || is_heic(&data) {
+        let out = crate::heic::decode(&data)?;
+        // 방향은 heifer가 irot/imir로 이미 적용함 (EXIF Orientation은 표시만)
+        exif = crate::metadata::from_container(&data);
+        out
     } else {
         let (out, a) = decode_raster(data, &ext, &mut exif)?;
         anim = a;
@@ -154,6 +157,17 @@ pub fn rgba_to_px(raw: &[u8]) -> Vec<u32> {
 
 fn is_avif(d: &[u8]) -> bool {
     d.len() > 12 && &d[4..8] == b"ftyp" && (&d[8..12] == b"avif" || &d[8..12] == b"avis")
+}
+
+/// ftyp의 주 브랜드나 호환 브랜드가 HEVC 계열인지 (mif1만 있는 파일은 AVIF일 수 있어 제외)
+fn is_heic(d: &[u8]) -> bool {
+    if d.len() < 16 || &d[4..8] != b"ftyp" {
+        return false;
+    }
+    let end = (u32::from_be_bytes([d[0], d[1], d[2], d[3]]) as usize).clamp(16, d.len());
+    std::iter::once(&d[8..12])
+        .chain(d[16..end].chunks_exact(4))
+        .any(|b| matches!(b, b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx" | b"hevm" | b"hevs"))
 }
 
 fn is_jxl(d: &[u8]) -> bool {
