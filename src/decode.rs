@@ -46,7 +46,8 @@ pub fn decode(data: Vec<u8>, name: &str) -> Result<Decoded, String> {
         let out = crate::avif::decode(&data)?;
         exif = crate::metadata::from_container(&data);
         out
-    } else if matches!(ext.as_str(), "heic" | "heif") || is_heic(&data) {
+    } else if is_heic(&data) || (matches!(ext.as_str(), "heic" | "heif") && data.get(4..8) == Some(b"ftyp")) {
+        // 확장자만 heic이고 내용이 JPEG/PNG인 파일은 아래 일반 경로로
         let out = crate::heic::decode(&data)?;
         // 방향은 heifer가 irot/imir로 이미 적용함 (EXIF Orientation은 표시만)
         exif = crate::metadata::from_container(&data);

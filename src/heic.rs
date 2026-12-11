@@ -42,6 +42,16 @@ mod tests {
     }
 
     #[test]
+    fn jpeg_named_heic_falls_back_to_raster() {
+        let mut jpeg = Vec::new();
+        image::RgbImage::from_pixel(2, 2, image::Rgb([200, 10, 10]))
+            .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+            .unwrap();
+        let image = decode::decode(jpeg, "photo.heic").unwrap();
+        assert_eq!((image.w, image.h, image.format.as_str()), (2, 2, "JPEG"));
+    }
+
+    #[test]
     fn heic_extensions_are_images() {
         assert!(source::is_image("nested/alpha.HEIC") && source::is_image("alpha.HeIf"));
     }
