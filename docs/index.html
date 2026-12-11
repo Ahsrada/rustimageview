@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="압축을 풀지 않고 ZIP, 7Z, TAR 속 이미지를 바로 보는 가벼운 Windows 이미지 뷰어, lustimgview.">
+  <meta name="theme-color" content="#fbf8f1">
+  <title>lustimgview — 압축을 풀지 않는 Windows 이미지 뷰어</title>
+  <link rel="icon" type="image/png" href="./app.png">
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #fbf8f1;
+      --ink: #241f2c;
+      --muted: #62595f;
+      --line: #ded6c9;
+      --accent: #ad3e26;
+      --mono: ui-monospace, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font: 16px/1.65 system-ui, "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", sans-serif;
+      word-break: keep-all;
+      overflow-wrap: anywhere;
+    }
+    h1, h2, h3, p, figure { margin: 0; }
+    h1, h2, h3 { line-height: 1.22; letter-spacing: -.045em; }
+    a { color: inherit; text-underline-offset: .23em; }
+    a:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+    img { display: block; max-width: 100%; }
+    .wrap { width: min(1224px, 100% - 80px); margin-inline: auto; }
+    .site-header { border-bottom: 1px solid var(--line); }
+    .header-row, .site-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px 24px;
+      flex-wrap: wrap;
+    }
+    .header-row { min-height: 73px; padding-block: 12px; }
+    .brand { display: inline-flex; align-items: center; gap: 10px; font-size: 20px; font-weight: 800; letter-spacing: -.045em; }
+    nav { display: flex; flex-wrap: wrap; gap: 4px 24px; font-size: 14px; font-weight: 650; }
+    nav a { padding-block: 4px; text-decoration: none; }
+    nav a:hover, .site-footer a:hover { color: var(--accent); text-decoration: underline; }
+    .external { margin-left: .2em; }
+    .hero { display: grid; grid-template-columns: .83fr 1.17fr; gap: clamp(28px, 4vw, 60px); align-items: center; padding-block: 76px 64px; }
+    .eyebrow, .section-label {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 12px;
+      font-weight: 750;
+      letter-spacing: .1em;
+    }
+    .eyebrow { color: var(--accent); }
+    .eyebrow::before { content: ""; width: 7px; height: 7px; background: currentColor; border-radius: 50%; }
+    h1 { margin-block: 17px 21px; font-size: clamp(38px, 4.65vw, 68px); font-weight: 850; }
+    h1 span { display: block; color: var(--accent); }
+    .lead { color: var(--muted); font-size: clamp(16px, 1.6vw, 19px); line-height: 1.7; }
+    .button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      min-height: 51px;
+      padding: 10px 21px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fffaf3;
+      font-weight: 750;
+      text-decoration: none;
+    }
+    .button:hover { background: #88301f; }
+    .button:focus-visible { outline-color: var(--accent); }
+    .hero .button { margin-top: 29px; }
+    .platform { margin-top: 11px; color: var(--muted); font-size: 13px; }
+    .capture {
+      overflow: hidden;
+      border: 1px solid #403747;
+      border-radius: 13px;
+      background: #292434;
+      box-shadow: 0 17px 30px -19px #30203377;
+    }
+    .capture-bar, figcaption { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+    .capture-bar { padding: 9px 14px; color: #f8eee7; font: 12px/1.4 var(--mono); }
+    .capture-bar span:last-child { color: #f0d4c4; }
+    .capture img { width: 100%; height: auto; }
+    figcaption { padding-top: 12px; color: var(--muted); font-size: 12px; }
+    figcaption code { font: 12px var(--mono); }
+    .features { border-block: 1px solid var(--line); padding-block: 47px 50px; background: #f4efe5; }
+    .section-label { color: var(--accent); }
+    .section-label span { font: 700 12px var(--mono); }
+    h2 { margin-top: 10px; font-size: clamp(29px, 3.4vw, 42px); font-weight: 800; }
+    .feature-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 26px; }
+    .feature {
+      padding: 23px;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+    }
+    .feature svg { display: block; margin-bottom: 17px; color: var(--accent); }
+    .feature h3 { font-size: 22px; }
+    .feature p { margin-top: 9px; color: var(--muted); font-size: 15px; }
+    .formats { display: grid; grid-template-columns: 1fr 1.75fr; gap: 22px 44px; padding-block: 56px; }
+    .formats dl { margin: 0; border-top: 1px solid var(--line); }
+    .formats dl div { display: grid; grid-template-columns: 6.2em 1fr; gap: 5px 12px; border-bottom: 1px solid var(--line); padding: 13px 0; }
+    .formats dt { font-weight: 750; }
+    .formats dd { margin: 0; color: var(--muted); }
+    .formats code { display: inline-block; margin: 2px 5px 2px 0; padding: 4px 8px; border-radius: 4px; background: #f3e5d9; color: #773824; font: 700 13px var(--mono); }
+    .download {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 22px 30px;
+      padding: clamp(23px, 4.1vw, 44px);
+      border-radius: 12px;
+      background: #292434;
+      color: #fbf8f1;
+    }
+    .download .section-label { color: #ffbc9e; }
+    .download p:not(.section-label) { margin-top: 10px; }
+    .download .note { color: #ddd2db; font-size: 13px; }
+    .download .button { background: #ffbc9e; color: #2d2027; }
+    .download .button:hover { background: #ffd0b9; }
+    .download .button:focus-visible { outline-color: #ffbc9e; }
+    .site-footer { padding-block: 23px 29px; color: var(--muted); font-size: 13px; }
+    .site-footer a { margin-right: 16px; }
+    @media (max-width: 900px) {
+      .hero { grid-template-columns: 1fr; gap: 32px; padding-block: 46px 40px; }
+      h1 { font-size: clamp(38px, 7.7vw, 62px); }
+    }
+    @media (max-width: 640px) {
+      .wrap { width: calc(100% - 40px); }
+      .header-row { min-height: 62px; gap: 4px 14px; }
+      nav { gap: 3px 13px; font-size: 13px; }
+      .feature-grid, .formats { grid-template-columns: 1fr; }
+      .features, .formats { padding-block: 38px; }
+      .feature-grid { gap: 9px; }
+      .feature { padding: 18px; }
+      .feature svg { margin-bottom: 11px; }
+      .formats dl div { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-row">
+      <div class="brand"><img src="./app.png" width="32" height="32" alt="">lustimgview</div>
+      <nav aria-label="페이지 탐색">
+        <a href="#features">주요 기능</a>
+        <a href="#formats">지원 포맷</a>
+        <a href="https://github.com/Ahsrada/rustimageview">GitHub<span class="external" aria-hidden="true">↗</span></a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    <section class="hero wrap" aria-labelledby="intro-title">
+      <div>
+        <p class="eyebrow">WINDOWS 이미지 뷰어</p>
+        <h1 id="intro-title">압축은 그대로,<span>이미지만 바로.</span></h1>
+        <p class="lead">사진 폴더부터 만화책 압축파일까지.<br>압축을 풀지 않고 한 장씩 넘겨보세요.</p>
+        <a class="button" href="https://github.com/Ahsrada/rustimageview/releases/latest">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></svg>
+          Windows용 다운로드
+        </a>
+        <p class="platform">Windows 10 이상 · x64 · 설치 없는 포터블</p>
+      </div>
+      <figure>
+        <div class="capture">
+          <div class="capture-bar"><span>lustimgview</span><span>CBZ 미리보기</span></div>
+          <img src="./viewer.webp" width="1120" height="700" alt="lustimgview에서 dawn.cbz의 첫 장을 연 화면. 주황빛 해와 산, 호수가 보이고 왼쪽 아래에 파일명과 페이지 번호가 표시되어 있다.">
+        </div>
+        <figcaption><span>Linux에서 캡처한 실제 실행 화면</span><code>dawn.cbz</code></figcaption>
+      </figure>
+    </section>
+
+    <section class="features" id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <p class="section-label"><span>01</span> / 주요 기능</p>
+        <h2 id="features-title">보는 일에만 집중</h2>
+        <div class="feature-grid">
+          <article class="feature">
+            <svg width="27" height="27" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h16v12H4zM3 4h18v4H3zm7 8h4"/></svg>
+            <h3>압축파일 그대로</h3>
+            <p>ZIP, 7Z, TAR 속 이미지를 따로 풀지 않고 만화책처럼 넘겨볼 수 있어요.</p>
+          </article>
+          <article class="feature">
+            <svg width="27" height="27" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5h8v14H8zm-3 2H3v10h2M19 7h2v10h-2"/></svg>
+            <h3>필요한 장만 메모리에</h3>
+            <p>현재 장과 앞뒤 장만 이미지 캐시에 두고, 다음 장은 백그라운드에서 미리 읽어요.</p>
+          </article>
+          <article class="feature">
+            <svg width="27" height="27" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zm3 0V6a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v3m-6 5h6"/></svg>
+            <h3>설치 없이 실행</h3>
+            <p>별도 라이브러리나 설치 프로그램 없이, Windows에서 실행 파일 하나로 열어요.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="formats wrap" id="formats" aria-labelledby="formats-title">
+      <div>
+        <p class="section-label"><span>02</span> / 지원 포맷</p>
+        <h2 id="formats-title">사진부터 만화책까지</h2>
+      </div>
+      <dl>
+        <div><dt>압축파일</dt><dd><code>ZIP/CBZ</code> <code>7Z/CB7</code> <code>TAR/CBT</code></dd></div>
+        <div><dt>이미지</dt><dd>JPG, PNG, GIF, WebP, AVIF, JXL, BMP, TIFF, ICO, TGA, DDS, EXR, HDR, PNM, QOI, SVG</dd></div>
+        <div><dt>애니메이션</dt><dd>GIF, WebP, APNG</dd></div>
+      </dl>
+    </section>
+
+    <section class="download wrap" aria-labelledby="download-title">
+      <div>
+        <p class="section-label"><span>03</span> / 다운로드</p>
+        <h2 id="download-title">설치 없이 시작</h2>
+        <p>Windows용 ZIP을 받아 압축을 풀고 <code>lustimgview.exe</code>를 실행하세요.</p>
+        <p class="note">실행 파일에 코드 서명이 없어 Windows SmartScreen 경고가 표시될 수 있어요.</p>
+      </div>
+      <a class="button" href="https://github.com/Ahsrada/rustimageview/releases/latest">최신 릴리스 보기 <span aria-hidden="true">↗</span></a>
+    </section>
+  </main>
+  <footer class="site-footer wrap">
+    <span>lustimgview · MIT 라이선스</span>
+    <div><a href="https://github.com/Ahsrada/rustimageview">소스 코드</a><a href="https://github.com/Ahsrada/rustimageview#키-조작">사용법</a></div>
+  </footer>
+</body>
+</html>
