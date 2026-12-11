@@ -183,9 +183,10 @@ fn list_archive(path: &Path, kind: Kind) -> io::Result<Vec<Entry>> {
     let mut raw: Vec<(Entry, Result<String, Vec<u8>>)> = Vec::new();
     match kind {
         Kind::Zip => {
-            let mut z = zip::ZipArchive::new(BufReader::new(File::open(path)?)).map_err(io::Error::other)?;
+            let z = zip::ZipArchive::new(BufReader::new(File::open(path)?)).map_err(io::Error::other)?;
             for i in 0..z.len() {
-                let Ok(f) = z.by_index_raw(i) else { continue };
+                // 중앙 디렉터리에 반영된 유니코드 이름을 사용하고 로컬 헤더는 읽을 때 연다.
+                let f = z.by_index_data(i).map_err(io::Error::other)?;
                 if f.is_dir() {
                     continue;
                 }
@@ -209,16 +210,23 @@ fn list_archive(path: &Path, kind: Kind) -> io::Result<Vec<Entry>> {
             }
         }
         Kind::Tar => {
-            let mut t = tar::Archive::new(BufReader::new(File::open(path)?));
-            for e in t.entries()? {
+            let file = File::open(path)?;
+            let archive_size = file.metadata()?.len();
+            let mut t = tar::Archive::new(BufReader::new(file));
+            for e in t.entries_with_seek()? {
                 let e = e?;
                 if !e.header().entry_type().is_file() {
                     continue;
                 }
+                let offset = e.raw_file_position();
+                let size = e.size();
+                // Seek can succeed past EOF, including when only the padding is truncated.
+                let padded_size = size.checked_next_multiple_of(512)
+                    .ok_or_else(|| io::Error::other("tar entry size overflow"))?;
+                check_tar_range(offset, padded_size, archive_size)?;
                 let bytes = e.path_bytes();
                 let name = std::str::from_utf8(&bytes).map(str::to_string).map_err(|_| bytes.to_vec());
-                let ent = Entry { offset: e.raw_file_position(), size: e.size(), ..Entry::named(String::new()) };
-                raw.push((ent, name));
+                raw.push((Entry { offset, size, ..Entry::named(String::new()) }, name));
             }
         }
         Kind::Dir => unreachable!(),
@@ -247,6 +255,13 @@ fn list_archive(path: &Path, kind: Kind) -> io::Result<Vec<Entry>> {
         .collect();
     v.sort_by(|a, b| path_cmp(&a.name, &b.name));
     Ok(v)
+}
+
+fn check_tar_range(offset: u64, size: u64, archive_size: u64) -> io::Result<()> {
+    match offset.checked_add(size) {
+        Some(end) if end <= archive_size => Ok(()),
+        _ => Err(io::Error::other("tar entry exceeds archive size")),
+    }
 }
 
 /// 압축파일 내부 경로 정렬: 폴더 단위로 자연 정렬, 같은 단계에서는 파일이 하위 폴더보다 먼저
@@ -324,11 +339,10 @@ impl<'a> Reader<'a> {
                     self.file = Some(File::open(&self.src.path)?);
                 }
                 let f = self.file.as_mut().unwrap();
-                if e.offset.saturating_add(e.size) > f.metadata()?.len() {
-                    return Err(io::Error::other("tar entry exceeds archive size"));
-                }
+                check_tar_range(e.offset, e.size, f.metadata()?.len())?;
+                let size = usize::try_from(e.size).map_err(io::Error::other)?;
                 f.seek(SeekFrom::Start(e.offset))?;
-                let mut buf = vec![0u8; e.size as usize];
+                let mut buf = vec![0u8; size];
                 f.read_exact(&mut buf)?;
                 Ok(buf)
             }
@@ -483,6 +497,72 @@ mod tests {
                 assert_eq!(r.read(i).unwrap(), want[i].1.as_bytes(), "{file} #{i}");
             }
         }
+    }
+
+    /// 각 테스트의 임시 압축파일은 읽기 핸들이 닫힌 뒤 삭제한다.
+    fn with_archive(name: &str, contents: &[u8], test: impl FnOnce(&Path)) {
+        let dir = std::env::temp_dir().join(format!("lustimgview-{}-{name}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join(name);
+        fs::write(&path, contents).unwrap();
+        test(&path);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn tar_rejects_truncated_entries() {
+        let mut header = tar::Header::new_gnu();
+        header.set_path("page.jpg").unwrap();
+        header.set_size(4);
+        header.set_cksum();
+        let mut archive = header.as_bytes().to_vec();
+        archive.extend_from_slice(b"page");
+        with_archive("missing-body.tar", &archive[..514], |path| {
+            assert!(Source::open(path).is_err());
+        });
+        with_archive("missing-padding.tar", &archive, |path| {
+            assert!(Source::open(path).is_err());
+        });
+
+        archive.resize(1024, 0);
+        with_archive("complete-member.tar", &archive, |path| {
+            let (src, _) = Source::open(path).unwrap();
+            assert_eq!(Reader::new(&src).read(0).unwrap(), b"page");
+            File::options().write(true).open(path).unwrap().set_len(514).unwrap();
+            assert!(Reader::new(&src).read(0).is_err());
+        });
+        assert!(check_tar_range(u64::MAX - 1, 2, u64::MAX).is_err());
+    }
+
+    #[test]
+    fn zip_lists_unicode_and_defers_local_header_errors() {
+        use std::io::{Cursor, Write};
+        use zip::write::SimpleFileOptions;
+
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("01.jpg", stored).unwrap();
+        zip.write_all(b"broken").unwrap();
+
+        let mut unicode = vec![1]; // Info-ZIP Unicode Path version
+        unicode.extend_from_slice(&0x60bc30ecu32.to_le_bytes()); // CRC-32 of cafe.jpg
+        unicode.extend_from_slice("café.jpg".as_bytes());
+        let mut options = stored.large_file(true).into_full_options();
+        options.add_extra_field(0x7075, unicode, false).unwrap();
+        zip.start_file("cafe.jpg", options).unwrap();
+        zip.write_all(b"usable").unwrap();
+
+        let mut archive = zip.finish().unwrap().into_inner();
+        archive[0] = 0; // first local header signature, with central directory intact
+        with_archive("broken-local.zip", &archive, |path| {
+            let (src, _) = Source::open(path).unwrap();
+            assert_eq!(src.len(), 2);
+            assert_eq!(src.entries[0].name, "01.jpg");
+            assert_eq!(src.entries[1].name, "café.jpg");
+            let mut reader = Reader::new(&src);
+            assert!(reader.read(0).is_err());
+            assert_eq!(reader.read(1).unwrap(), b"usable");
+        });
     }
 
     #[test]
