@@ -314,7 +314,6 @@ struct App {
     left_button: LeftButton,
     last_click: Option<Click>,
     mods: ModifiersState,
-    alt_tap: bool,
     wheel_acc: f64,
     last_geo: Option<Geo>,
     zoom_anim: Option<ZoomAnim>,
@@ -323,6 +322,21 @@ struct App {
     #[cfg(all(unix, not(target_os = "macos")))]
     dnd: Option<dnd::Dnd>,
     status: Option<String>,
+}
+
+/// 처음 보일 때 창을 앞으로 가져옴. winit은 숨겨 만든 창을 처음 보일 때 SW_SHOWNOACTIVATE로 띄워서
+/// 포커스가 이전 창(탐색기 등)에 남고 키 입력이 안 먹음.
+/// winit의 focus_window()는 Alt 키 입력을 흉내 내서 이전 창에 Alt가 들어가므로 직접 호출함.
+fn show(win: &Window) {
+    win.set_visible(true);
+    #[cfg(windows)]
+    {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(RawWindowHandle::Win32(h)) = win.window_handle().map(|h| h.as_raw()) {
+            // SAFETY: 살아 있는 winit 창의 HWND. 새로 실행된 프로세스라 포그라운드 권한이 있음
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(h.hwnd.get() as _) };
+        }
+    }
 }
 
 impl App {
@@ -352,7 +366,6 @@ impl App {
             left_button: LeftButton::Up,
             last_click: None,
             mods: ModifiersState::empty(),
-            alt_tap: false,
             wheel_acc: 0.0,
             last_geo: None,
             zoom_anim: None,
@@ -685,6 +698,7 @@ impl App {
             Key::Character("3") => self.set_zoom(Zoom::Fit),
             Key::Character("f") | Key::Named(NamedKey::F11 | NamedKey::Enter) => self.toggle_fullscreen(),
             Key::Character("i") => self.toggle_info(),
+            Key::Character("e") => self.toggle_exif(),
             Key::Character("?") | Key::Named(NamedKey::F1) => self.toggle_help(),
             Key::Character(".") => self.toggle_playback(),
             Key::Character("]") => self.sibling(1),
@@ -1031,7 +1045,7 @@ impl App {
             draw_box(&mut self.text, &mut buf, size, HELP, scale, width, None);
         }
         if show_window {
-            win.set_visible(true);
+            show(&win);
         }
         win.pre_present_notify();
         buf.present().is_ok()
@@ -1061,7 +1075,7 @@ const HELP: &[&str] = &[
     "F / F11 / Enter  fullscreen",
     ".                play / pause animation",
     "I                info overlay",
-    "Alt              EXIF overlay",
+    "E                EXIF overlay",
     #[cfg(windows)]
     "Ctrl+C / Ctrl+X  copy image / cut file",
     #[cfg(windows)]
@@ -1189,7 +1203,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.startup = if loading { Startup::Loading } else { Startup::Done };
             if !self.draw(true) {
                 if let Some(win) = &self.window {
-                    win.set_visible(true);
+                    show(win);
                     self.redraw();
                 }
             }
@@ -1273,7 +1287,6 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::Focused(false) => {
-                self.alt_tap = false;
                 self.left_button = LeftButton::Up;
                 self.last_click = None;
                 if let Some(w) = &self.window {
@@ -1281,31 +1294,18 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
-                self.alt_tap = false;
                 self.left_button = LeftButton::Up;
                 self.last_click = None;
                 self.context_menu();
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
-            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
-                if event.logical_key == Key::Named(NamedKey::Alt) {
-                    if !event.repeat && !is_synthetic {
-                        if event.state == ElementState::Pressed {
-                            self.alt_tap = !self.mods.intersects(
-                                ModifiersState::CONTROL | ModifiersState::SHIFT | ModifiersState::SUPER,
-                            );
-                        } else if std::mem::take(&mut self.alt_tap) {
-                            self.toggle_exif();
-                        }
-                    }
-                } else if event.state == ElementState::Pressed {
-                    self.alt_tap = false;
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Pressed {
                     self.key(el, event);
                 }
             }
             WindowEvent::DroppedFile(p) => self.open(p),
             WindowEvent::MouseWheel { delta, .. } => {
-                self.alt_tap = false;
                 self.last_click = None;
                 let wh = self.last_geo.map(|g| g.wh as f64).unwrap_or(800.0);
                 // 설정에 따라 휠/Ctrl+휠 중 하나는 확대/축소, 다른 하나는 이동
@@ -1326,7 +1326,6 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 if state == ElementState::Pressed {
-                    self.alt_tap = false;
                     self.left_button = LeftButton::Pressed(Click { at: Instant::now(), pos: self.cursor });
                 } else if let LeftButton::Pressed(click) = std::mem::take(&mut self.left_button) {
                     let previous = self.last_click.take();
@@ -1362,7 +1361,6 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 self.cursor = p;
             }
-            WindowEvent::MouseInput { state: ElementState::Pressed, .. } => self.alt_tap = false,
             _ => {}
         }
     }

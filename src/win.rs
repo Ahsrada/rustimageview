@@ -103,7 +103,7 @@ pub fn context_menu(hwnd: HWND, state: MenuState) -> Option<MenuCmd> {
         Some((Fullscreen, fullscreen, 0)),
         Some((Playback, playback, enabled(state.paused.is_some()))),
         Some((ToggleInfo, "정보 표시\tI", checked(state.info))),
-        Some((ToggleExif, "EXIF 정보 표시\tAlt", checked(state.exif))),
+        Some((ToggleExif, "EXIF 정보 표시\tE", checked(state.exif))),
         Some((Help, "도움말\tF1", checked(state.help))),
         Some((Preferences, "환경설정...", 0)),
     ];
