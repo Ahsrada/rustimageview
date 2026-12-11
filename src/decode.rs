@@ -46,6 +46,8 @@ pub fn decode(data: Vec<u8>, name: &str) -> Result<Decoded, String> {
         let out = crate::avif::decode(&data)?;
         exif = crate::metadata::from_container(&data);
         out
+    } else if matches!(ext.as_str(), "heic" | "heif") {
+        crate::heic::decode(&data)?
     } else {
         let (out, a) = decode_raster(data, &ext, &mut exif)?;
         anim = a;

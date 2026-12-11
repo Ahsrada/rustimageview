@@ -5,6 +5,7 @@ mod decode;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod dnd;
 mod font;
+mod heic;
 mod metadata;
 mod settings;
 mod source;

@@ -10,7 +10,7 @@ use std::thread;
 pub const IMAGE_EXTS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "png", "apng", "gif", "webp", "bmp", "dib", "tif", "tiff",
     "ico", "tga", "dds", "exr", "hdr", "pnm", "pbm", "pgm", "ppm", "pam", "qoi", "ff",
-    "farbfeld", "svg", "svgz", "jxl", "avif",
+    "farbfeld", "svg", "svgz", "jxl", "avif", "heic", "heif",
 ];
 pub const ARCHIVE_EXTS: &[&str] = &["zip", "cbz", "7z", "cb7", "tar", "cbt"];
 
