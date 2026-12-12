@@ -1278,7 +1278,7 @@ dependencies = [
 
 [[package]]
 name = "rustimgview"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "ab_glyph",
  "avif-parse",
