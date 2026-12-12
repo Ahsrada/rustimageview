@@ -11,6 +11,9 @@ pub struct Settings {
     pub window_y: Option<i32>,
     pub maximized: bool,
     pub fullscreen: bool,
+    /// 마지막 종료 때 그림 영역 크기, 물리 픽셀 (창이 뜨기 전 큰 JPEG 축소 크기 추정용)
+    pub view_width: Option<u32>,
+    pub view_height: Option<u32>,
     pub show_info: bool,
     pub show_exif: bool,
     /// true: 휠 = 확대/축소, Ctrl+휠 = 이동 / false: 반대
@@ -27,6 +30,8 @@ impl Default for Settings {
             window_y: None,
             maximized: false,
             fullscreen: false,
+            view_width: None,
+            view_height: None,
             show_info: true,
             show_exif: false,
             wheel_zoom: true,
@@ -55,6 +60,8 @@ impl Settings {
             window_y: num(s, "window_y").map(|v| v as i32),
             maximized: flag(s, "maximized").unwrap_or(d.maximized),
             fullscreen: flag(s, "fullscreen").unwrap_or(d.fullscreen),
+            view_width: num(s, "view_width").filter(|v| (100.0..=20000.0).contains(v)).map(|v| v as u32),
+            view_height: num(s, "view_height").filter(|v| (100.0..=20000.0).contains(v)).map(|v| v as u32),
             show_info: flag(s, "show_info").unwrap_or(d.show_info),
             show_exif: flag(s, "show_exif").unwrap_or(d.show_exif),
             wheel_zoom: flag(s, "wheel_zoom").unwrap_or(d.wheel_zoom),
@@ -74,8 +81,12 @@ impl Settings {
             (Some(x), Some(y)) => format!("  \"window_x\": {x},\n  \"window_y\": {y},\n"),
             _ => String::new(),
         };
+        let view = match (self.view_width, self.view_height) {
+            (Some(w), Some(h)) => format!("  \"view_width\": {w},\n  \"view_height\": {h},\n"),
+            _ => String::new(),
+        };
         format!(
-            "{{\n  \"window_width\": {},\n  \"window_height\": {},\n{pos}  \"maximized\": {},\n  \"fullscreen\": {},\n  \"show_info\": {},\n  \"show_exif\": {},\n  \"wheel_zoom\": {},\n  \"reset_zoom_on_navigation\": {}\n}}\n",
+            "{{\n  \"window_width\": {},\n  \"window_height\": {},\n{pos}{view}  \"maximized\": {},\n  \"fullscreen\": {},\n  \"show_info\": {},\n  \"show_exif\": {},\n  \"wheel_zoom\": {},\n  \"reset_zoom_on_navigation\": {}\n}}\n",
             self.window_width.round(),
             self.window_height.round(),
             self.maximized,
@@ -120,6 +131,17 @@ mod tests {
         assert!(!Settings::from_json("{}").show_exif);
         let saved = Settings { show_exif: true, ..Settings::default() };
         assert!(Settings::from_json(&saved.to_json()).show_exif);
+    }
+
+    #[test]
+    fn view_size_round_trips_and_window_size_is_not_mistaken_for_it() {
+        use super::Settings;
+
+        assert_eq!(Settings::from_json(r#"{"window_width": 1280}"#).view_width, None);
+        let saved = Settings { view_width: Some(2560), view_height: Some(1440), ..Settings::default() };
+        let loaded = Settings::from_json(&saved.to_json());
+        assert_eq!((loaded.view_width, loaded.view_height), (Some(2560), Some(1440)));
+        assert_eq!(loaded.window_width, saved.window_width);
     }
 
     #[test]

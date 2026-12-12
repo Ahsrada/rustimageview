@@ -90,13 +90,7 @@ impl Loader {
                 let name = &src.entries[idx].name;
                 let res = reader.read(idx).map_err(|e| e.to_string()).and_then(|d| match full {
                     Some(_) => decode::decode(d, name),
-                    None => decode::decode_fit(d, name, || {
-                        // 창이 아직 안 만들어졌으면 잠깐 기다림 (시작 직후)
-                        let (m, cv) = &*sh;
-                        let st = m.lock().unwrap();
-                        let st = cv.wait_timeout_while(st, Duration::from_secs(1), |s| s.viewport.is_none() && !s.stop);
-                        st.unwrap().0.viewport
-                    }),
+                    None => decode::decode_fit(d, name, || sh.0.lock().unwrap().viewport),
                 });
                 sh.0.lock().unwrap().inflight = None;
                 if proxy.send_event(UserEvent::Loaded { generation, idx, img: Arc::new(res), full }).is_err() {
@@ -373,6 +367,12 @@ fn show(win: &Window) {
 
 impl App {
     fn new(proxy: EventLoopProxy<UserEvent>, path: PathBuf) -> Self {
+        let settings = Settings::load();
+        // 창이 뜨기 전 첫 디코딩용 창 크기 추정: 지난번 크기, 없으면 DPI 200%로 크게 (작으면 화질이 떨어짐)
+        let viewport = settings.view_width.zip(settings.view_height).or(Some((
+            (settings.window_width * 2.0) as u32,
+            (settings.window_height * 2.0) as u32,
+        )));
         let mut app = App {
             proxy,
             startup: Startup::Waiting(Instant::now() + STARTUP_WAIT),
@@ -382,7 +382,7 @@ impl App {
             cur: 0,
             generation: 0,
             loader: None,
-            viewport: None,
+            viewport,
             cache: HashMap::new(),
             full: None,
             req_id: 0,
@@ -394,7 +394,7 @@ impl App {
             place: None,
             scaled: None,
             resizer: fir::Resizer::new(),
-            settings: Settings::default(),
+            settings,
             help: false,
             text: font::Text::new(),
             cursor: (0.0, 0.0),
@@ -446,6 +446,15 @@ impl App {
     }
 
     fn request(&mut self) {
+        // 대기열을 통째로 바꾸므로 대기 중인 원본 요청도 사라짐 → 필요하면 다음 draw에서 새 ID로 다시 요청
+        if let Some((old, ..)) = self.full.take() {
+            // 새 장을 기다리며 이전 장을 계속 보여줄 때도 원본 대신 축소본으로
+            if let (Some((i, _)), Some(r)) = (&self.shown, self.cache.get(&old)) {
+                if *i == old {
+                    self.shown = Some((old, r.clone()));
+                }
+            }
+        }
         let n = self.src.len();
         if n == 0 {
             return;
@@ -517,15 +526,6 @@ impl App {
 
     /// 확대해서 현재 장 축소본의 해상도를 넘으면 원본을 요청, 필요 없어지면 해제
     fn update_full(&mut self, ww: u32, wh: u32) {
-        if let Some(old) = self.full.as_ref().map(|f| f.0).filter(|&i| i != self.cur) {
-            self.full = None;
-            // 새 장을 기다리며 이전 장을 계속 보여줄 때도 원본 대신 축소본으로
-            if let (Some((i, _)), Some(r)) = (&self.shown, self.cache.get(&old)) {
-                if *i == old {
-                    self.shown = Some((old, r.clone()));
-                }
-            }
-        }
         let Some(Ok(d)) = self.cache.get(&self.cur).map(|r| r.as_ref()) else { return };
         if d.pw == d.w {
             return;
@@ -1243,7 +1243,6 @@ impl ApplicationHandler<UserEvent> for App {
         if self.window.is_some() {
             return;
         }
-        self.settings = Settings::load();
         let cfg = &mut self.settings;
         // 저장된 위치가 지금 연결된 모니터 안에 있을 때만 사용 (모니터를 뺀 경우 화면 밖에 뜨지 않게)
         let position = cfg.window_x.zip(cfg.window_y).filter(|&(x, y)| {
@@ -1335,6 +1334,8 @@ impl ApplicationHandler<UserEvent> for App {
         let Some(w) = &self.window else { return };
         self.settings.maximized = w.is_maximized();
         self.settings.fullscreen = w.fullscreen().is_some();
+        let s = w.inner_size();
+        (self.settings.view_width, self.settings.view_height) = (Some(s.width), Some(s.height));
         self.settings.save();
     }
 
