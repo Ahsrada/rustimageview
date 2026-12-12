@@ -1,4 +1,4 @@
-# lustimgview
+# rustimgview
 
 가볍고 빠른 이미지 뷰어. 만화책 뷰어처럼 압축파일 안의 이미지를 풀지 않고 바로 볼 수 있음.
 
@@ -9,7 +9,7 @@
 
 ## 설치
 
-[Releases](https://github.com/Ahsrada/rustimageview/releases)에서 `lustimgview-<버전>-x86_64-windows.zip`을 받아 압축 풀고 `lustimgview.exe` 실행. exe에 파일을 끌어다 놓아도 됨.
+[Releases](https://github.com/Ahsrada/rustimageview/releases)에서 `rustimgview-<버전>-x86_64-windows.zip`을 받아 압축 풀고 `rustimgview.exe` 실행. exe에 파일을 끌어다 놓아도 됨.
 
 ## 파일 연결 / 우클릭 메뉴
 
@@ -32,9 +32,9 @@ cargo build --release --target x86_64-pc-windows-gnu
 ## 사용법
 
 ```sh
-lustimgview 사진.jpg      # 같은 폴더의 이미지들을 순서대로 넘겨봄
-lustimgview 폴더/         # 폴더 안 이미지 (이미지가 없으면 첫 압축파일을 엶)
-lustimgview 만화.cbz      # 압축파일 안 이미지
+rustimgview 사진.jpg      # 같은 폴더의 이미지들을 순서대로 넘겨봄
+rustimgview 폴더/         # 폴더 안 이미지 (이미지가 없으면 첫 압축파일을 엶)
+rustimgview 만화.cbz      # 압축파일 안 이미지
 ```
 
 창에 파일을 끌어다 놓아도 열림. 파일 이름은 자연 정렬됨 (`2.jpg` → `10.jpg`).
