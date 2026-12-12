@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="title desc" xml:lang="ko">
+  <title id="title">rustimgview 성능 비교</title>
+  <desc id="desc">첫 표시 최대 속도 향상 4.7×, 만화 PNG CBZ · 220 → 47 ms. 장 넘김 최대 속도 향상 3.9×, 사진 ZIP · 117 → 30 ms. 최대 메모리 절감 ≈1/4.8, 사진 ZIP · 369 → 77 MB. Windows · 1280×900 창 · 5회 중앙값 · 낮을수록 좋음.</desc>
+  <g font-family="'Segoe UI', 'Noto Sans KR', 'Apple SD Gothic Neo', sans-serif">
+    <rect x="1" y="1" width="1198" height="418" fill="#ffffff" rx="26" stroke="#ddd5e9"/>
+    <rect x="48" y="47" width="9" height="31" fill="#f74c00" rx="4"/>
+    <text x="72" y="77" fill="#211934" font-size="48" font-weight="700">rustimgview 성능 비교</text>
+    <text x="49" y="123" fill="#554c67" font-size="25" font-weight="500">꿀뷰 (Honeyview 32비트)와 비교</text>
+    <rect x="48" y="158" width="352" height="194" fill="#f5efff" rx="18" stroke="#e8dcfa"/>
+    <text x="75" y="198" fill="#211934" font-size="23" font-weight="700">첫 표시 최대 속도 향상</text>
+    <text x="72" y="277" fill="#6d28d9" font-size="66" font-weight="700">4.7×</text>
+    <text x="75" y="324" fill="#554c67" font-size="21" font-weight="600">만화 PNG CBZ · 220 → 47 ms</text>
+    <rect x="424" y="158" width="352" height="194" fill="#f5efff" rx="18" stroke="#e8dcfa"/>
+    <text x="451" y="198" fill="#211934" font-size="23" font-weight="700">장 넘김 최대 속도 향상</text>
+    <text x="448" y="277" fill="#6d28d9" font-size="66" font-weight="700">3.9×</text>
+    <text x="451" y="324" fill="#554c67" font-size="21" font-weight="600">사진 ZIP · 117 → 30 ms</text>
+    <rect x="800" y="158" width="352" height="194" fill="#f5efff" rx="18" stroke="#e8dcfa"/>
+    <text x="827" y="198" fill="#211934" font-size="23" font-weight="700">최대 메모리 절감</text>
+    <text x="824" y="277" fill="#6d28d9" font-size="66" font-weight="700">≈1/4.8</text>
+    <text x="827" y="324" fill="#554c67" font-size="21" font-weight="600">사진 ZIP · 369 → 77 MB</text>
+    <text x="48" y="393" fill="#554c67" font-size="19" font-weight="500">Windows · 동일 PC · 1280×900 창 · 5회 중앙값</text>
+    <text x="1152" y="393" fill="#554c67" font-size="19" font-weight="500" text-anchor="end">viewbench (DXGI 화면 복제)</text>
+  </g>
+</svg>

@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="737" viewBox="0 0 1200 737" role="img" aria-labelledby="title desc" xml:lang="ko">
+  <title id="title">최대 메모리 사용량</title>
+  <desc id="desc">꿀뷰 (32비트) / rustimgview, 단위 MB. 만화 JPG 폴더 1800×2600 182 / 84. 만화 CBZ 186 / 84. 만화 CBT 186 / 84. 만화 CB7 솔리드 LZMA 186 / 93. 만화 PNG 폴더 355 / 82. 만화 PNG CBZ 359 / 82. 사진 JPG 폴더 4000×3000 360 / 77. 사진 ZIP 369 / 77. 초대형 JPG 12000×9000 57 / 82. Windows · 1280×900 창 · 5회 중앙값 · 낮을수록 좋음. 동일 PC · viewbench (DXGI 화면 복제).</desc>
+  <g font-family="'Segoe UI', 'Noto Sans KR', 'Apple SD Gothic Neo', sans-serif">
+    <rect x="1" y="1" width="1198" height="735" fill="#ffffff" rx="26" stroke="#ddd5e9"/>
+    <rect x="48" y="46" width="7" height="27" fill="#f74c00" rx="3"/>
+    <text x="70" y="73" fill="#211934" font-size="40" font-weight="700">최대 메모리 사용량</text>
+    <rect x="778" y="56" width="23" height="13" fill="#737b8c" rx="4"/>
+    <text x="812" y="70" fill="#424a59" font-size="21" font-weight="600">꿀뷰 (32비트)</text>
+    <rect x="980" y="56" width="23" height="13" fill="#6d28d9" rx="4"/>
+    <text x="1014" y="70" fill="#6d28d9" font-size="21" font-weight="700">rustimgview</text>
+    <path d="M48 98L1152 98" stroke="#e8e2f0"/>
+    <text x="65" y="128" fill="#554c67" font-size="20" font-weight="600">측정 대상</text>
+    <rect x="48" y="550" width="1104" height="54" fill="#f5efff" rx="8"/>
+    <rect x="48" y="607" width="1104" height="54" fill="#fff3ed" rx="8"/>
+    <path d="M357 145L357 663" stroke="#dbd3e6"/>
+    <text x="357" y="128" fill="#554c67" font-size="19" font-weight="500" text-anchor="middle">0</text>
+    <path d="M534 145L534 663" stroke="#e8e2f0"/>
+    <text x="534" y="128" fill="#554c67" font-size="19" font-weight="500" text-anchor="middle">100</text>
+    <path d="M711 145L711 663" stroke="#e8e2f0"/>
+    <text x="711" y="128" fill="#554c67" font-size="19" font-weight="500" text-anchor="middle">200</text>
+    <path d="M888 145L888 663" stroke="#e8e2f0"/>
+    <text x="888" y="128" fill="#554c67" font-size="19" font-weight="500" text-anchor="middle">300</text>
+    <path d="M1065 145L1065 663" stroke="#e8e2f0"/>
+    <text x="1065" y="128" fill="#554c67" font-size="19" font-weight="500" text-anchor="middle">400 MB</text>
+    <text x="65" y="173" fill="#211934" font-size="22" font-weight="700">만화 JPG 폴더</text>
+    <text x="65" y="195" fill="#554c67" font-size="17" font-weight="500">1800×2600</text>
+    <rect x="357" y="159" width="322.14" height="13" fill="#737b8c" rx="3"/>
+    <text x="690.14" y="172" fill="#424a59" font-size="19" font-weight="700">182</text>
+    <rect x="357" y="182" width="148.68" height="13" fill="#6d28d9" rx="3"/>
+    <text x="516.68" y="195" fill="#6d28d9" font-size="19" font-weight="700">84</text>
+    <text x="65" y="242" fill="#211934" font-size="22" font-weight="700">만화 CBZ</text>
+    <rect x="357" y="216" width="329.22" height="13" fill="#737b8c" rx="3"/>
+    <text x="697.22" y="229" fill="#424a59" font-size="19" font-weight="700">186</text>
+    <rect x="357" y="239" width="148.68" height="13" fill="#6d28d9" rx="3"/>
+    <text x="516.68" y="252" fill="#6d28d9" font-size="19" font-weight="700">84</text>
+    <text x="65" y="299" fill="#211934" font-size="22" font-weight="700">만화 CBT</text>
+    <rect x="357" y="273" width="329.22" height="13" fill="#737b8c" rx="3"/>
+    <text x="697.22" y="286" fill="#424a59" font-size="19" font-weight="700">186</text>
+    <rect x="357" y="296" width="148.68" height="13" fill="#6d28d9" rx="3"/>
+    <text x="516.68" y="309" fill="#6d28d9" font-size="19" font-weight="700">84</text>
+    <text x="65" y="344" fill="#211934" font-size="22" font-weight="700">만화 CB7</text>
+    <text x="65" y="366" fill="#554c67" font-size="17" font-weight="500">솔리드 LZMA</text>
+    <rect x="357" y="330" width="329.22" height="13" fill="#737b8c" rx="3"/>
+    <text x="697.22" y="343" fill="#424a59" font-size="19" font-weight="700">186</text>
+    <rect x="357" y="353" width="164.61" height="13" fill="#6d28d9" rx="3"/>
+    <text x="532.61" y="366" fill="#6d28d9" font-size="19" font-weight="700">93</text>
+    <text x="65" y="413" fill="#211934" font-size="22" font-weight="700">만화 PNG 폴더</text>
+    <rect x="357" y="387" width="628.35" height="13" fill="#737b8c" rx="3"/>
+    <text x="996.35" y="400" fill="#424a59" font-size="19" font-weight="700">355</text>
+    <rect x="357" y="410" width="145.14" height="13" fill="#6d28d9" rx="3"/>
+    <text x="513.14" y="423" fill="#6d28d9" font-size="19" font-weight="700">82</text>
+    <text x="65" y="470" fill="#211934" font-size="22" font-weight="700">만화 PNG CBZ</text>
+    <rect x="357" y="444" width="635.43" height="13" fill="#737b8c" rx="3"/>
+    <text x="1003.43" y="457" fill="#424a59" font-size="19" font-weight="700">359</text>
+    <rect x="357" y="467" width="145.14" height="13" fill="#6d28d9" rx="3"/>
+    <text x="513.14" y="480" fill="#6d28d9" font-size="19" font-weight="700">82</text>
+    <text x="65" y="515" fill="#211934" font-size="22" font-weight="700">사진 JPG 폴더</text>
+    <text x="65" y="537" fill="#554c67" font-size="17" font-weight="500">4000×3000</text>
+    <rect x="357" y="501" width="637.2" height="13" fill="#737b8c" rx="3"/>
+    <text x="1005.2" y="514" fill="#424a59" font-size="19" font-weight="700">360</text>
+    <rect x="357" y="524" width="136.29" height="13" fill="#6d28d9" rx="3"/>
+    <text x="504.29" y="537" fill="#6d28d9" font-size="19" font-weight="700">77</text>
+    <text x="65" y="584" fill="#211934" font-size="22" font-weight="700">사진 ZIP</text>
+    <rect x="357" y="558" width="653.13" height="13" fill="#737b8c" rx="3"/>
+    <text x="1021.13" y="571" fill="#424a59" font-size="19" font-weight="700">369</text>
+    <rect x="357" y="581" width="136.29" height="13" fill="#6d28d9" rx="3"/>
+    <text x="504.29" y="594" fill="#6d28d9" font-size="19" font-weight="700">77</text>
+    <text x="65" y="629" fill="#211934" font-size="22" font-weight="700">초대형 JPG</text>
+    <text x="65" y="651" fill="#554c67" font-size="17" font-weight="500">12000×9000</text>
+    <rect x="357" y="615" width="100.89" height="13" fill="#737b8c" rx="3"/>
+    <text x="468.89" y="628" fill="#424a59" font-size="19" font-weight="700">57</text>
+    <rect x="357" y="638" width="145.14" height="13" fill="#6d28d9" rx="3"/>
+    <text x="513.14" y="651" fill="#6d28d9" font-size="19" font-weight="700">82</text>
+    <rect x="991" y="629" width="8" height="8" fill="#f74c00" rx="4"/>
+    <text x="1009" y="641" fill="#823416" font-size="19" font-weight="600">꿀뷰 우세</text>
+    <path d="M48 679L1152 679" stroke="#e8e2f0"/>
+    <text x="48" y="711" fill="#554c67" font-size="19" font-weight="500">Windows · 1280×900 창 · 5회 중앙값 · 낮을수록 좋음</text>
+    <text x="1152" y="711" fill="#554c67" font-size="19" font-weight="500" text-anchor="end">동일 PC · viewbench (DXGI 화면 복제)</text>
+  </g>
+</svg>
