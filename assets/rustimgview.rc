@@ -1,7 +1,7 @@
 #pragma code_page(65001)
 #include <windows.h>
 // Icon resources. 1 = app icon (exe icon in Explorer), 2.. = file format icons.
-// For file associations reference "lustimgview.exe,<zero-based order>" (e.g. jpg = ,1).
+// For file associations reference "rustimgview.exe,<zero-based order>" (e.g. jpg = ,1).
 1 ICON "icons/out/app.ico"
 2 ICON "icons/out/jpg.ico"
 3 ICON "icons/out/png.ico"
@@ -27,7 +27,7 @@
 // Preferences dialog. Checkbox IDs 1000.. follow ASSOC_GROUPS order in src/source.rs.
 100 DIALOGEX 0, 0, 268, 271
 STYLE DS_MODALFRAME | DS_CENTER | DS_SHELLFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "lustimgview 환경설정"
+CAPTION "rustimgview 환경설정"
 FONT 9, "Segoe UI"
 BEGIN
     LTEXT "이 프로그램으로 열 파일 형식 (현재 사용자에만 적용):", -1, 10, 8, 248, 10

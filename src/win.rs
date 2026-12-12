@@ -381,7 +381,7 @@ const ID_NONE: i32 = 901;
 const ID_DEFAULT_APPS: i32 = 902;
 
 fn progid(ext: &str) -> String {
-    format!("lustimgview.{ext}")
+    format!("rustimgview.{ext}")
 }
 
 fn reg_set(sub: &str, name: Option<&str>, val: &str) {
@@ -425,20 +425,19 @@ fn register(ext: &str, label: &str, icon_id: usize, exe: &str) {
     reg_set(&format!(".{ext}"), None, &id);
 }
 
-fn unregister(ext: &str) {
-    let id = progid(ext);
+fn unregister(ext: &str, id: &str) {
     let wid = w(&id);
     // SAFETY: 없는 키/값 삭제는 오류 코드만 돌려줌
     unsafe {
         RegDeleteTreeW(HKEY_CURRENT_USER, w(&format!("{CLASSES}{id}")).as_ptr());
         RegDeleteKeyValueW(HKEY_CURRENT_USER, w(&format!("{CLASSES}.{ext}\\OpenWithProgids")).as_ptr(), wid.as_ptr());
-        if reg_get(&format!(".{ext}")).as_deref() == Some(id.as_str()) {
+        if reg_get(&format!(".{ext}")).as_deref() == Some(id) {
             RegDeleteKeyValueW(HKEY_CURRENT_USER, w(&format!("{CLASSES}.{ext}")).as_ptr(), null());
         }
     }
 }
 
-/// 환경설정 대화상자 (assets/lustimgview.rc의 100번)
+/// 환경설정 대화상자 (assets/rustimgview.rc의 100번)
 const ID_WHEEL_ZOOM: i32 = 910;
 const ID_WHEEL_NAV: i32 = 911;
 const ID_RESET_ZOOM: i32 = 912;
@@ -513,11 +512,13 @@ fn apply(h: HWND) {
         let on = unsafe { IsDlgButtonChecked(h, ID_FIRST + i as i32) } == BST_CHECKED;
         let was = is_registered(exts[0]);
         for ext in *exts {
+            // 이름 변경(lustimgview → rustimgview) 전에 등록한 연결은 항상 정리
+            unregister(ext, &format!("lustimgview.{ext}"));
             // 체크된 것은 매번 다시 씀: exe를 옮긴 뒤 적용하면 경로가 갱신됨
             if on {
                 register(ext, label, i + 2, &exe);
             } else if was {
-                unregister(ext);
+                unregister(ext, &progid(ext));
             }
         }
         added |= on && !was;
@@ -527,9 +528,9 @@ fn apply(h: HWND) {
     if added {
         let text = w("파일 형식을 연결했습니다.\n\n\
             Windows에 다른 앱이 기본으로 지정돼 있으면, 해당 파일을 처음 열 때 앱을 고르라는 창이 뜨거나 \
-            '기본 앱 설정'에서 lustimgview로 바꿔야 합니다.\n\n\
+            '기본 앱 설정'에서 rustimgview로 바꿔야 합니다.\n\n\
             exe 파일을 다른 곳으로 옮기면 환경설정에서 다시 '적용'을 눌러 주세요.");
         // SAFETY: 단순 메시지 상자
-        unsafe { MessageBoxW(h, text.as_ptr(), w("lustimgview").as_ptr(), MB_OK | MB_ICONINFORMATION) };
+        unsafe { MessageBoxW(h, text.as_ptr(), w("rustimgview").as_ptr(), MB_OK | MB_ICONINFORMATION) };
     }
 }

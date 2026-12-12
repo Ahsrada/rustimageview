@@ -14,7 +14,7 @@ pub const IMAGE_EXTS: &[&str] = &[
 ];
 pub const ARCHIVE_EXTS: &[&str] = &["zip", "cbz", "7z", "cb7", "tar", "cbt"];
 
-/// 환경설정의 파일 연결 묶음 (표시 이름, 확장자들). 순서 = assets/lustimgview.rc의
+/// 환경설정의 파일 연결 묶음 (표시 이름, 확장자들). 순서 = assets/rustimgview.rc의
 /// 포맷 아이콘 ID(2부터)이자 환경설정 대화상자 체크박스 ID(1000부터). 일반 압축파일(zip/7z/tar)은 제외.
 #[cfg_attr(not(windows), allow(dead_code))] // Windows 환경설정(win.rs)에서만 사용
 pub const ASSOC_GROUPS: &[(&str, &[&str])] = &[
@@ -503,7 +503,7 @@ mod tests {
 
     /// 각 테스트의 임시 압축파일은 읽기 핸들이 닫힌 뒤 삭제한다.
     fn with_archive(name: &str, contents: &[u8], test: impl FnOnce(&Path)) {
-        let dir = std::env::temp_dir().join(format!("lustimgview-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustimgview-{}-{name}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let path = dir.join(name);
         fs::write(&path, contents).unwrap();
@@ -582,7 +582,7 @@ mod tests {
     /// 연결 묶음의 확장자는 모두 지원 확장자이고, rc 대화상자 체크박스 순서와 일치해야 함
     #[test]
     fn assoc_groups_match_rc() {
-        let rc = include_str!("../assets/lustimgview.rc");
+        let rc = include_str!("../assets/rustimgview.rc");
         for (i, (label, exts)) in ASSOC_GROUPS.iter().enumerate() {
             for e in *exts {
                 assert!(IMAGE_EXTS.contains(e) || ARCHIVE_EXTS.contains(e), "{e}");

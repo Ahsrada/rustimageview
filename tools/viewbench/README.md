@@ -1,6 +1,6 @@
 # viewbench
 
-Windows에서 이미지 뷰어(`lustimgview`, 꿀뷰, 반디뷰 등)의 **첫 표시 시간·장 넘김 지연·메모리 사용량**을 정밀 측정하는 독립 Rust 도구.
+Windows에서 이미지 뷰어(`rustimgview`, 꿀뷰, 반디뷰 등)의 **첫 표시 시간·장 넘김 지연·메모리 사용량**을 정밀 측정하는 독립 Rust 도구.
 
 기존 PowerShell 스크립트(`bench.ps1`)의 `CopyFromScreen` 폴링 지연, 창 열기 애니메이션(~350ms 바닥값), 열린 뒤 강제 리사이즈(`SetWindowPos`)로 인한 재렌더 혼입 문제를 없애기 위해 DXGI Desktop Duplication과 Win32 API로 직접 구현함.
 
@@ -29,13 +29,13 @@ cargo test --manifest-path tools/viewbench/Cargo.toml
 
 ```powershell
 # 기본 실행 (exe 옆 out\ 사용, 결과는 exe 옆 result.csv에 누적)
-.\viewbench.exe --viewer "C:\path\to\lustimgview.exe"
+.\viewbench.exe --viewer "C:\path\to\rustimgview.exe"
 
 # 일부 대상만, 반복 횟수/장 넘김 수 지정
 .\viewbench.exe --viewer "C:\Program Files\Honeyview\Honeyview.exe" --runs 3 --pages 20 --only manga.cbz,manga.cb7,heic\01_iphone.heic
 
 # 데이터 폴더·CSV 경로 직접 지정
-.\viewbench.exe --viewer "C:\path\to\lustimgview.exe" --data "D:\bench\out" --csv "D:\bench\result.csv"
+.\viewbench.exe --viewer "C:\path\to\rustimgview.exe" --data "D:\bench\out" --csv "D:\bench\result.csv"
 ```
 
 ### 옵션

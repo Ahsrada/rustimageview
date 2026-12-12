@@ -4,7 +4,7 @@
 
 ## 프로젝트 정체성 (최우선)
 
-lustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지 않아야 함:
+rustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지 않아야 함:
 
 1. **속도**: 실행 직후 바로 표시, 장 넘김에 끊김이 없어야 함.
 2. **적은 메모리**: 필요한 것만 메모리에 둠.
@@ -65,7 +65,7 @@ lustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 ## 아이콘
 
 - `assets/icons/gen.py`가 SVG를 만들고 rsvg-convert로 PNG를 뽑아 PNG 기반 ICO를 직접 씀 (BMP ICO는 개당 ~370KB라 exe가 7MB 커짐). 결과물(`assets/icons/out/`)은 커밋되어 있어 빌드에 rsvg가 필요 없음.
-- `build.rs` + `assets/lustimgview.rc`(embed-resource, 빌드 전용)로 Windows exe에만 포함. 1 = 앱 아이콘, 2부터 포맷 아이콘 = `source::ASSOC_GROUPS` 순서 (파일 연결의 DefaultIcon이 `exe,-<ID>`로 참조). 새 형식은 `ASSOC_GROUPS`·rc 맨 뒤에만 추가함 (중간에 넣으면 이미 등록된 연결의 아이콘이 밀림, HEIC도 그래서 CBT 뒤). rc에는 환경설정 대화상자(100)도 있음, 체크박스 ID 1000+i도 같은 순서 → `assoc_groups_match_rc` 테스트가 확인.
+- `build.rs` + `assets/rustimgview.rc`(embed-resource, 빌드 전용)로 Windows exe에만 포함. 1 = 앱 아이콘, 2부터 포맷 아이콘 = `source::ASSOC_GROUPS` 순서 (파일 연결의 DefaultIcon이 `exe,-<ID>`로 참조). 새 형식은 `ASSOC_GROUPS`·rc 맨 뒤에만 추가함 (중간에 넣으면 이미 등록된 연결의 아이콘이 밀림, HEIC도 그래서 CBT 뒤). rc에는 환경설정 대화상자(100)도 있음, 체크박스 ID 1000+i도 같은 순서 → `assoc_groups_match_rc` 테스트가 확인.
 - 디자인: 앱 = 보라 그라데이션 + 사진 프레임(Rust 주황 해) + `R'Img`, 16~32px는 글자 없는 버전. 포맷 = 직사각형 프레임 안 확장자명, 만화 압축파일(cbz/cb7/cbt)은 Rust 주황.
 
 ## 빌드 / 확인

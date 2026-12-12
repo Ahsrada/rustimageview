@@ -754,9 +754,9 @@ mod tests {
     #[test]
     fn cli_defaults_and_overrides() {
         let exe_dir = Path::new("/bench");
-        let parsed = parse_args(["--viewer", "lustimgview.exe"], exe_dir).unwrap();
+        let parsed = parse_args(["--viewer", "rustimgview.exe"], exe_dir).unwrap();
         let ParseOutcome::Args(a) = parsed else { panic!("expected args") };
-        assert_eq!(a.viewer, PathBuf::from("lustimgview.exe"));
+        assert_eq!(a.viewer, PathBuf::from("rustimgview.exe"));
         assert_eq!(a.data, PathBuf::from("/bench/out"));
         assert_eq!(a.csv, PathBuf::from("/bench/result.csv"));
         assert_eq!(a.runs, 5);
@@ -944,7 +944,7 @@ mod tests {
         );
 
         let r1 = BenchRow {
-            viewer: "lustimgview".into(),
+            viewer: "rustimgview".into(),
             target: r"photos\001.jpg".into(),
             run: 1,
             first_ms: Some(120.4),

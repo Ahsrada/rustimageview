@@ -524,7 +524,7 @@ impl App {
 
     fn update_title(&self) {
         if let Some(w) = &self.window {
-            w.set_title(&format!("{} - lustimgview", self.src.display_name(self.cur)));
+            w.set_title(&format!("{} - rustimgview", self.src.display_name(self.cur)));
         }
     }
 
@@ -1277,7 +1277,7 @@ impl ApplicationHandler<UserEvent> for App {
             })
         });
         let mut attrs = Window::default_attributes()
-            .with_title("lustimgview")
+            .with_title("rustimgview")
             .with_visible(false)
             .with_inner_size(LogicalSize::new(cfg.window_width, cfg.window_height))
             .with_maximized(cfg.maximized)
@@ -1296,7 +1296,7 @@ impl ApplicationHandler<UserEvent> for App {
         #[cfg(all(unix, not(target_os = "macos")))]
         let attrs = {
             use winit::platform::wayland::WindowAttributesExtWayland;
-            attrs.with_name("lustimgview", "lustimgview")
+            attrs.with_name("rustimgview", "rustimgview")
         };
         let win = Rc::new(el.create_window(attrs).expect("window"));
         let size = win.inner_size();
