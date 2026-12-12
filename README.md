@@ -3,7 +3,7 @@
 가볍고 빠른 이미지 뷰어. 만화책 뷰어처럼 압축파일 안의 이미지를 풀지 않고 바로 볼 수 있음.
 
 - 실행 파일 하나로 동작 (설치할 라이브러리 없음)
-- 메모리 적게 사용: 현재 장 + 앞뒤 장만 메모리에 유지
+- 메모리 적게 사용: 현재 장 + 앞뒤 장만 메모리에 유지. 큰 JPEG은 창 크기에 맞춘 축소본만 디코딩하고, 확대할 때 현재 장만 원본을 불러옴
 - 다음 장을 백그라운드에서 미리 불러와서 넘김이 빠름
 - Windows 10 이상 (포터블, 설치 없음)
 
@@ -73,7 +73,7 @@ vim 키(`h` `j` `k` `l`, `g` `G`)와 `n` `p` `Backspace`도 그대로 동작함.
 
 ## 설정
 
-실행 파일과 같은 폴더의 `settings.json`에 저장됨 (포터블). 종료할 때의 창 크기, 위치, 최대화/전체화면 상태, 정보 표시 여부를 기억함 (처음엔 1280×760). 저장된 위치의 모니터가 없으면 위치는 무시함.
+실행 파일과 같은 폴더의 `settings.json`에 저장됨 (포터블). 종료할 때의 창 크기, 위치, 최대화/전체화면 상태, 정보 표시 여부를 기억함 (처음엔 1280×760). `view_width/view_height`는 마지막 그림 영역 크기(물리 픽셀)로, 다음 실행 때 창이 뜨기 전에 큰 JPEG을 알맞은 크기로 미리 디코딩하는 데 씀. 저장된 위치의 모니터가 없으면 위치는 무시함.
 
 ```json
 {
@@ -83,6 +83,8 @@ vim 키(`h` `j` `k` `l`, `g` `G`)와 `n` `p` `Backspace`도 그대로 동작함.
   "window_y": 80,
   "maximized": false,
   "fullscreen": false,
+  "view_width": 1280,
+  "view_height": 900,
   "show_info": true,
   "show_exif": false,
   "wheel_zoom": true,
@@ -104,7 +106,7 @@ EXIF를 켜면 카메라, 촬영 설정, 위치 등 이미지에 실제로 있�
 
 ## 지원 포맷
 
-- **이미지**: JPG, PNG, GIF, WebP, AVIF, JXL, BMP, TIFF, ICO, TGA, DDS, EXR, HDR, PNM, QOI, SVG (SVG는 확대해도 선명하게 다시 그림)
+- **이미지**: JPG, PNG, GIF, WebP, AVIF, JXL, HEIC/HEIF, BMP, TIFF, ICO, TGA, DDS, EXR, HDR, PNM, QOI, SVG (SVG는 확대해도 선명하게 다시 그림)
   - 사진의 회전 정보(EXIF)를 반영함
   - 애니메이션 GIF / WebP / APNG 재생 (정보 표시에 `frame 3/48`)
 - **압축파일**: ZIP/CBZ, 7Z/CB7, TAR/CBT
@@ -113,7 +115,6 @@ EXIF를 켜면 카메라, 촬영 설정, 위치 등 이미지에 실제로 있�
 
 ### 미지원
 
-- HEIC
 - 타일(grid) 방식 AVIF, 애니메이션 AVIF
 - RAR, CBR
 

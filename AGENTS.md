@@ -30,26 +30,32 @@ lustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 |---|---|
 | `src/main.rs` | 창/이벤트 루프, 백그라운드 로더, 렌더링, 키 입력, 오버레이 |
 | `src/source.rs` | 폴더/압축파일 목록 작성, 자연 정렬, 항목 읽기(`Reader`) |
-| `src/decode.rs` | 바이트 → 화면 픽셀(`u32` 0x00RRGGBB) 디코딩, 애니메이션 판별/프레임 순회 |
+| `src/decode.rs` | 바이트 → 화면 픽셀(`u32` 0x00RRGGBB) 디코딩, 애니메이션 판별/프레임 순회, 큰 JPEG 맞춤용 축소 디코딩(`decode_fit`) |
 | `src/dnd.rs` | Wayland 드래그앤드롭 (winit 0.30이 Wayland DnD 미지원 → winit의 wl_display를 공유해 별도 큐로 wl_data_device 처리). 다른 OS는 winit `DroppedFile` |
 | `src/avif.rs` | AVIF: avif-parse(컨테이너) + rav1d(AV1, asm 없이 순수 Rust) + YUV→RGB |
+| `src/heic.rs` | HEIC/HEIF: heifer(HEVC 디코더 포함, 순수 Rust)로 기본 아이템을 sRGB RGBA로 받아 배경 합성 |
 | `src/win.rs` | Windows 전용: 우클릭 메뉴(TrackPopupMenu), 환경설정 대화상자(rc의 DIALOG 100)와 파일 연결 레지스트리(HKCU), 압축파일 선택 창. windows-sys 0.52(winit과 같은 버전) |
-| `src/settings.rs` | exe 옆 `settings.json` 읽기/쓰기 (숫자 값만 읽는 최소 파서, serde 없음) |
+| `src/settings.rs` | exe 옆 `settings.json` 읽기/쓰기 (숫자 값만 읽는 최소 파서, serde 없음). 마지막 그림 영역 크기(`view_width/height`, 물리 픽셀)도 저장 |
 | `src/font.rs` | 오버레이 글자 렌더링 (ab_glyph, 시스템 폰트 지연 로드) |
 
 ## 속도와 메모리를 위한 설계 (바꿀 때 주의)
 
 - **픽셀 형식**: 디코딩 직후 배경색과 알파를 합성해 `Vec<u32>`(픽셀당 4바이트)로 바꾸고 원본 `DynamicImage`는 버림. softbuffer에 그대로 복사할 수 있는 형식임.
-- **캐시 범위**: 디코딩된 이미지는 현재 장 ±1만 유지 (`App::request`에서 범위 밖은 제거).
-- **로더 스레드 1개**: `Loader`가 대기열을 받아서 처리. 장을 넘길 때마다 대기열을 통째로 교체해서, 빠르게 넘기면 오래된 요청은 버려짐. 압축파일이 바뀌면 `generation`을 올려 이전 결과를 무시함.
+- **캐시 범위**: 디코딩된 이미지는 현재 장 ±1만 유지 (`App::request`에서 범위 밖은 제거). 큰 JPEG은 이 캐시에 맞춤용 축소본만 두고, 원본은 확대 중인 현재 장 하나만 `App::full`에 둠.
+- **로더 스레드 1개**: `Loader`가 대기열(`(장, 원본 요청 ID)`)을 받아서 처리. 장을 넘길 때마다 대기열을 통째로 교체해서, 빠르게 넘기면 오래된 요청은 버려짐. 압축파일이 바뀌면 `generation`을 올려 이전 결과를 무시함. 대기열 교체로 원본 요청도 사라지므로 `App::request`에서 `full`을 비우고 다음 draw가 새 ID로 다시 요청함.
+- **큰 JPEG 축소 디코딩** (`decode_fit`, jpeg-decoder 0.3.2): 8MP 이상, 8비트 SOF0/SOF1, 회색/YCbCr, 첫 SOS가 모든 성분을 담은 JPEG만 헤더를 직접 파싱해 고르고, EXIF 방향을 반영한 창 맞춤 크기를 채우는 가장 작은 1/2·1/4·1/8로 디코딩함 (방향 8종은 image의 `apply_orientation`). progressive·CMYK·실패는 기존 경로. `Decoded.w/h`는 원본 크기(배율·100%·정보 표시), `pw/ph`는 버퍼 크기(복사·리사이즈·nearest)로 구분함. 목표 배율이 축소본 해상도를 넘으면 현재 장 원본을 대기열 맨 앞에 요청하고, 오기 전에는 축소본을 화면 영역만 nearest로 그림. 원본이 오면 버퍼만 교체(배율·위치 유지, 리사이즈 캐시 키에 `pw` 포함), 맞춤으로 돌아오거나 장을 넘기면 해제. 창이 뜨기 전 첫 디코딩은 `settings.json`의 `view_width/height`(없으면 논리 크기 ×2)로 창 크기를 추정함 (winit은 이벤트 루프 전에 모니터 정보를 못 줌).
 - **압축파일 핸들 재사용**: zip/7z/tar는 `Reader`가 핸들을 열어둔 채 재사용함. 전체를 풀지 않고 필요한 항목만 읽음. zip은 이름 대신 인덱스로 찾음.
+- **zip 목록**: 중앙 디렉터리만 읽음 (`by_index_data`, 로컬 헤더는 항목을 읽을 때). 로컬 헤더가 깨진 항목은 목록에 남고 열 때 오류로 표시됨.
 - **zip 파일명 인코딩**: UTF-8이 아닌 이름들을 모아 chardetng로 한 번에 추정 (encoding_rs로 변환).
-- **tar**: 목록 작성 때 각 항목의 데이터 위치/크기를 기록해 두고 바로 seek해서 읽음.
+- **tar**: `entries_with_seek()`로 본문을 읽지 않고 헤더만 건너뛰며 목록 작성, 각 항목의 데이터 위치/크기를 기록해 두고 바로 seek해서 읽음. 목록 때 512바이트 패딩까지 파일 크기 안인지 검사함 (seek은 EOF를 넘어도 성공하므로). 패딩이 잘린 TAR은 거부됨.
 - **7z 커서** (`SzCursor`): 솔리드 블록을 전용 스레드가 순서대로 풀고 크기 0 채널로 한 장씩 넘김. 앞으로 넘기면 이어서 풀기만 해서 빠름. 저장 순서가 정렬 순서와 다르면(역순 등) 지나가는 항목 중 정렬 기준 다음 24장(`SZ_AHEAD`), 최대 32MB(`SZ_CACHE_MAX`)만 보관함. 커서가 살아있는 동안 LZMA 사전 메모리를 유지함.
 - **애니메이션** (`Player`): 프레임을 미리 다 풀지 않음. `Decoded`에는 첫 프레임 + 압축된 원본 바이트만 두고, 재생 스레드가 한 장씩 디코딩해서 크기 1 채널로 넘김 (메모리: 표시 1장 + 대기 1장 + 디코딩 중 1장). 이미지를 넘기면 `Player`가 drop되어 스레드도 종료됨. 재생 중일 때만 `ControlFlow::WaitUntil`, 정지/일시정지면 `Wait`.
 - **확대/축소 결과 캐시**: 결과가 1600만 픽셀(`SCALE_CACHE_MAX_PX`) 이하면 fast_image_resize로 고품질 리사이즈하고 캐시함. 그보다 크면 캐시 없이 매 프레임 nearest 샘플링해서 메모리 폭증을 막음.
 - **부드러운 확대/축소** (`ZoomAnim`): 110ms ease-out quart 보간(시작을 한 프레임 앞당겨 첫 프레임부터 움직임), 배율은 로그 공간에서 보간. 기준점(커서/화면 중앙) 아래 이미지 위치를 고정. 전환 중에는 리사이즈 캐시 없이 nearest 샘플링(창 크기만큼만), 끝난 뒤 한 번 고품질 리사이즈. 프레임 간격은 `FRAME_MIN`(8ms)으로 제한.
-- **크기 한도**: 헤더에 적힌 크기로 거대한 메모리를 잡다 죽지 않도록 JXL/AVIF는 `decode::MAX_PIXELS`(128M 픽셀), tar는 항목 범위를 파일 크기와 비교. 일반 포맷은 image 크레이트 기본 한도(512MB).
+- **크기 한도**: 헤더에 적힌 크기로 거대한 메모리를 잡다 죽지 않도록 JXL/AVIF/HEIC는 `decode::MAX_PIXELS`(128M 픽셀), tar는 항목 범위를 파일 크기와 비교. JPEG은 `into_decoder` 경로가 출력 크기 검사를 안 거쳐서 `MAX_PIXELS`와 출력 512MiB를 직접 검사함 (jpeg-decoder 내부 버퍼도 512MiB). 그 밖의 일반 포맷은 image 크레이트 기본 한도(512MB).
+- **JXL**: EXIF를 읽은 뒤 렌더하고, 렌더 직후 `JxlImage`를 drop한 다음 u8 출력을 한 행씩 받아 `u32`로 변환함 (전체 u8 버퍼를 만들지 않음).
+- **AVIF**: rav1d `n_threads = min(4, 코어 수)`, `max_frame_delay = 1`. 알파 없는 4:2:0(identity 제외)은 전용 경로가 출력 `Vec<u32>`를 직접 채우고, 2행마다 색차를 한 번 계산하며, 100만 픽셀 이상이면 `thread::scope`로 2스레드 처리. 연산 순서를 일반 경로와 같게 둬서 출력이 비트 단위로 같음 (정수 근사 변환은 쓰지 않음).
+- **HEIC** (heifer 1.3.0 고정, `features = ["heic"]`): 기본 아이템만, 그리드·irot/imir·알파·ICC→sRGB는 heifer가 처리. 방향은 irot/imir만 적용하고 EXIF Orientation은 표시만 함. 판별은 확장자 또는 ftyp 브랜드(heic/heix/heim/heis/hevc/hevx/hevm/hevs, mif1 단독은 AVIF일 수 있어 제외). 확장자만 heic이고 ftyp가 아니면 일반 경로로 감. HEVC 특허는 개인용 소규모 배포라 감수하기로 결정함 (소스 라이선스와 별개).
 - **폰트**: 시스템 폰트를 mmap으로 열어 씀 (CJK 폰트 ~20MB를 통째로 읽지 않음). fc-match는 기본 폰트 1회만 실행.
 - **SVG**: `Decoded.svg`에 벡터 트리를 두고, 기본은 적힌 크기(긴 변 최대 4096) 한 장만 그림. 배율이 바뀌면 리사이즈 대신 그 크기로 다시 그려 캐시 (전환 중엔 기본 렌더를 nearest). 1600만 픽셀 초과 배율은 화면에 보이는 영역만 그때그때 벡터로 그림 (`render_svg_region`).
 - **대기 방식 이벤트 루프**: `ControlFlow::Wait`라서 입력이 없으면 CPU를 안 씀 (애니메이션 재생·확대/축소 전환 중만 예외).
@@ -59,7 +65,7 @@ lustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 ## 아이콘
 
 - `assets/icons/gen.py`가 SVG를 만들고 rsvg-convert로 PNG를 뽑아 PNG 기반 ICO를 직접 씀 (BMP ICO는 개당 ~370KB라 exe가 7MB 커짐). 결과물(`assets/icons/out/`)은 커밋되어 있어 빌드에 rsvg가 필요 없음.
-- `build.rs` + `assets/lustimgview.rc`(embed-resource, 빌드 전용)로 Windows exe에만 포함. 1 = 앱 아이콘, 2부터 포맷 아이콘 = `source::ASSOC_GROUPS` 순서 (파일 연결의 DefaultIcon이 `exe,-<ID>`로 참조). rc에는 환경설정 대화상자(100)도 있음, 체크박스 ID 1000+i도 같은 순서 → `assoc_groups_match_rc` 테스트가 확인.
+- `build.rs` + `assets/lustimgview.rc`(embed-resource, 빌드 전용)로 Windows exe에만 포함. 1 = 앱 아이콘, 2부터 포맷 아이콘 = `source::ASSOC_GROUPS` 순서 (파일 연결의 DefaultIcon이 `exe,-<ID>`로 참조). 새 형식은 `ASSOC_GROUPS`·rc 맨 뒤에만 추가함 (중간에 넣으면 이미 등록된 연결의 아이콘이 밀림, HEIC도 그래서 CBT 뒤). rc에는 환경설정 대화상자(100)도 있음, 체크박스 ID 1000+i도 같은 순서 → `assoc_groups_match_rc` 테스트가 확인.
 - 디자인: 앱 = 보라 그라데이션 + 사진 프레임(Rust 주황 해) + `R'Img`, 16~32px는 글자 없는 버전. 포맷 = 직사각형 프레임 안 확장자명, 만화 압축파일(cbz/cb7/cbt)은 Rust 주황.
 
 ## 빌드 / 확인
@@ -82,8 +88,9 @@ Rust는 mise로 관리함 (`mise.toml`). 성능 관련 변경 후에는 실제 �
 
 ## 알려진 제한 / 이후 과제
 
-- HEIC: 순수 Rust 디코더가 없어서 미지원.
-- AVIF: 타일(grid) 방식과 애니메이션 AVIF는 avif-parse가 지원 안 함. HDR(PQ/HLG) 톤매핑 없음. YUV→RGB는 f32 단일 스레드.
+- AVIF: 타일(grid) 방식과 애니메이션 AVIF는 avif-parse가 지원 안 함. HDR(PQ/HLG) 톤매핑 없음. YUV→RGB는 f32, 무알파 4:2:0만 2스레드 (나머지는 단일 스레드).
+- HEIC: 48MP는 피크가 큼(Linux ~390MiB, heifer RGBA 출력과 `Vec<u32>`가 잠시 공존). 애니메이션/시퀀스 HEIC는 첫 기본 이미지만.
+- 큰 JPEG 확대: 원본을 처음부터 다시 디코딩하므로 선명해질 때까지 지연이 있음 (Linux huge 12000×9000 ~1.2초 추가, 그 사이 축소본 nearest). 원본 승격 중 이웃 디코딩이 진행 중이면 그것이 끝난 뒤 시작함. progressive JPEG은 축소 디코딩 대상이 아님.
 - RAR/CBR: 순수 Rust 구현이 없어서 미지원.
 - 7z 솔리드에서 뒤로 넘기면 블록을 처음부터 다시 풂 (앞으로 넘기기에 최적화됨).
 - 애니메이션은 매 루프마다 다시 디코딩함 (메모리 대신 CPU 사용).
