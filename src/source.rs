@@ -16,7 +16,7 @@ pub const ARCHIVE_EXTS: &[&str] = &["zip", "cbz", "7z", "cb7", "tar", "cbt"];
 
 /// 환경설정의 파일 연결 묶음 (표시 이름, 확장자들). 순서 = assets/rustimgview.rc의
 /// 포맷 아이콘 ID(2부터)이자 환경설정 대화상자 체크박스 ID(1000부터). 일반 압축파일(zip/7z/tar)은 제외.
-#[cfg_attr(not(windows), allow(dead_code))] // Windows 환경설정(win.rs)에서만 사용
+#[cfg(any(windows, test))]
 pub const ASSOC_GROUPS: &[(&str, &[&str])] = &[
     ("JPEG", &["jpg", "jpeg", "jpe", "jfif"]),
     ("PNG", &["png", "apng"]),
@@ -143,10 +143,12 @@ impl Source {
         }
     }
 
+    #[cfg(windows)]
     pub fn container_name(&self) -> String {
         self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
+    #[cfg(windows)]
     pub fn display_name(&self, i: usize) -> String {
         let Some(e) = self.entries.get(i) else { return self.container_name() };
         match self.kind {
@@ -156,6 +158,7 @@ impl Source {
     }
 
     /// 같은 폴더의 이전/다음 압축파일 (압축파일을 보고 있을 때만)
+    #[cfg(windows)]
     pub fn sibling_archive(&self, delta: isize) -> Option<PathBuf> {
         if self.kind == Kind::Dir {
             return None;

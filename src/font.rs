@@ -135,47 +135,9 @@ impl Text {
 }
 
 fn candidates() -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = Vec::new();
-    #[cfg(windows)]
-    {
-        let win = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-        for f in ["segoeui.ttf", "malgun.ttf", "YuGothM.ttc", "msyh.ttc", "arial.ttf"] {
-            v.push(PathBuf::from(&win).join("Fonts").join(f));
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        for f in [
-            "/System/Library/Fonts/SFNS.ttf",
-            "/System/Library/Fonts/Helvetica.ttc",
-            "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-            "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        ] {
-            v.push(f.into());
-        }
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        // 기본 폰트만 fc-match로 (프로세스 실행 1회), CJK는 아래 고정 경로에서
-        if let Ok(o) = std::process::Command::new("fc-match").args(["-f", "%{file}", "sans-serif"]).output() {
-            if let Ok(s) = String::from_utf8(o.stdout) {
-                if !s.is_empty() {
-                    v.push(s.into());
-                }
-            }
-        }
-        for f in [
-            "/usr/share/fonts/TTF/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
-            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        ] {
-            v.push(f.into());
-        }
-    }
-    let mut seen = std::collections::HashSet::new();
-    v.retain(|p| seen.insert(p.clone()));
-    v
+    let win = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+    ["segoeui.ttf", "malgun.ttf", "YuGothM.ttc", "msyh.ttc", "arial.ttf"]
+        .into_iter()
+        .map(|f| PathBuf::from(&win).join("Fonts").join(f))
+        .collect()
 }

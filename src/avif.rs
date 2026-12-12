@@ -19,9 +19,6 @@ use rav1d::src::lib::{
 
 use crate::decode::{BG, Out};
 
-#[cfg(target_os = "macos")]
-const EAGAIN: i32 = 35;
-#[cfg(not(target_os = "macos"))]
 const EAGAIN: i32 = 11;
 
 pub fn decode(data: &[u8]) -> Result<Out, String> {

@@ -14,9 +14,9 @@ rustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 
 ## 반드시 지킬 조건
 
-- **순수 Rust만 사용, 실행 시 필요한 시스템 라이브러리 없음.** C 라이브러리(libheif, libarchive, unrar, dav1d, zstd-sys 등)를 쓰는 크레이트 추가 금지. 새 의존성을 넣으면 `cargo tree | grep -- -sys`로 확인할 것 (wayland-sys, windows-sys처럼 OS 기본 구성요소만 허용).
-- **Windows 지원 유지.** 변경 후 `cargo check --release --target x86_64-pc-windows-gnu` 통과해야 함. 플랫폼별 코드는 `#[cfg(...)]`로 분리.
-- **GPU 안 씀.** winit + softbuffer로 CPU 렌더링. wgpu, OpenGL 같은 GPU 스택은 메모리를 많이 써서 넣지 않음.
+- **순수 Rust만 사용, 실행 시 필요한 시스템 라이브러리 없음.** C 라이브러리(libheif, libarchive, unrar, dav1d, zstd-sys 등)를 쓰는 크레이트 추가 금지. 새 의존성을 넣으면 `cargo tree | grep -- -sys`로 확인할 것 (`windows-sys`처럼 OS 기본 구성요소만 허용).
+- **Windows 전용 GUI, Linux는 테스트 전용.** GUI 창/이벤트 루프/그리기는 `#[cfg(windows)]`로 분리하고 Linux에서는 `cargo test`와 `probe` 테스트만 유지함. 변경 후 `cargo test --release`와 `cargo check --release --target x86_64-pc-windows-gnu` 모두 통과해야 함.
+- **GPU 안 씀.** Win32 API(`windows-sys` 0.52) + GDI `SetDIBitsToDevice`로 CPU 렌더링. wgpu, OpenGL 같은 GPU 스택은 메모리를 많이 써서 넣지 않음.
 - 폰트는 번들하지 않고 런타임에 시스템 폰트를 찾아 씀 (`src/font.rs`).
 
 ## 커밋 / 릴리스
@@ -28,37 +28,38 @@ rustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 
 | 파일 | 역할 |
 |---|---|
-| `src/main.rs` | 창/이벤트 루프, 백그라운드 로더, 렌더링, 키 입력, 오버레이 |
+| `src/main.rs` | 모듈 선언, 진입점(Windows는 `window::run`, Linux는 안내 후 종료), 테스트/`probe` |
+| `src/app.rs` | Windows 전용: 뷰어 상태(`App`), 백그라운드 로더(`Loader`), 애니메이션 재생(`Player`), 렌더링, 키/마우스 입력, 오버레이 |
+| `src/window.rs` | Windows 전용: Win32 창/메시지 루프(`WndProc`), GDI `SetDIBitsToDevice` 출력, 고해상도 대기 타이머, layered 커튼 기반 borderless 전체화면, 제목줄 테마, DPI·커서·DnD |
 | `src/source.rs` | 폴더/압축파일 목록 작성, 자연 정렬, 항목 읽기(`Reader`) |
 | `src/decode.rs` | 바이트 → 화면 픽셀(`u32` 0x00RRGGBB) 디코딩, 애니메이션 판별/프레임 순회, 큰 이미지 맞춤용 축소(`decode_fit`) |
-| `src/dnd.rs` | Wayland 드래그앤드롭 (winit 0.30이 Wayland DnD 미지원 → winit의 wl_display를 공유해 별도 큐로 wl_data_device 처리). 다른 OS는 winit `DroppedFile` |
 | `src/avif.rs` | AVIF: avif-parse(컨테이너) + rav1d(AV1, asm 없이 순수 Rust) + YUV→RGB |
 | `src/heic.rs` | HEIC/HEIF: heifer(HEVC 디코더 포함, 순수 Rust)로 기본 아이템을 sRGB RGBA로 받아 배경 합성 |
-| `src/win.rs` | Windows 전용: 우클릭 메뉴(TrackPopupMenu), 환경설정 대화상자(rc의 DIALOG 100)와 파일 연결 레지스트리(HKCU), 압축파일 선택 창. windows-sys 0.52(winit과 같은 버전) |
+| `src/win.rs` | Windows 전용: 우클릭 메뉴(TrackPopupMenu), 클립보드/휴지통, 환경설정 대화상자(rc의 DIALOG 100)와 파일 연결 레지스트리(HKCU). windows-sys 0.52 |
 | `src/settings.rs` | exe 옆 `settings.json` 읽기/쓰기 (숫자 값만 읽는 최소 파서, serde 없음). 마지막 그림 영역 크기(`view_width/height`, 물리 픽셀)도 저장 |
-| `src/font.rs` | 오버레이 글자 렌더링 (ab_glyph, 시스템 폰트 지연 로드) |
+| `src/font.rs` | Windows 전용 오버레이 글자 렌더링 (ab_glyph, 시스템 폰트 지연 로드) |
 
 ## 속도와 메모리를 위한 설계 (바꿀 때 주의)
 
-- **픽셀 형식**: 디코딩 직후 배경색과 알파를 합성해 `Vec<u32>`(픽셀당 4바이트)로 바꾸고 원본 `DynamicImage`는 버림. softbuffer에 그대로 복사할 수 있는 형식임.
+- **픽셀 형식**: 디코딩 직후 배경색과 알파를 합성해 `Vec<u32>`(픽셀당 4바이트)로 바꾸고 원본 `DynamicImage`는 버림. GDI `SetDIBitsToDevice`(32bpp BI_RGB top-down)에 그대로 넘길 수 있는 형식임.
 - **캐시 범위**: 디코딩된 이미지는 현재 장 ±1만 유지 (`App::request`에서 범위 밖은 제거). 8MP 이상 정지 이미지(애니메이션·SVG 제외)는 이 캐시에 맞춤용 축소본만 두고, 원본은 확대 중인 현재 장 하나만 `App::full`에 둠.
 - **로더 스레드 1개**: `Loader`가 대기열(`(장, 원본 요청 ID)`)을 받아서 처리. 장을 넘길 때마다 대기열을 통째로 교체해서, 빠르게 넘기면 오래된 요청은 버려짐. 압축파일이 바뀌면 `generation`을 올려 이전 결과를 무시함. 대기열 교체로 원본 요청도 사라지므로 `App::request`에서 `full`을 비우고 다음 draw가 새 ID로 다시 요청함.
-- **큰 이미지 맞춤 축소** (`decode_fit`, jpeg-decoder 0.3.2 / fast_image_resize): 8MP 이상, 8비트 SOF0/SOF1, 회색/YCbCr, 첫 SOS가 모든 성분을 담은 JPEG은 헤더를 직접 파싱해 EXIF 방향을 반영한 창 맞춤 크기를 채우는 가장 작은 1/2·1/4·1/8로 디코딩함 (방향 8종은 image의 `apply_orientation`). 그 밖의 8MP 이상 정지 이미지(HEIC·PNG·AVIF·JXL·progressive JPEG 등, 애니메이션·SVG 제외)는 일반 디코딩 뒤 맞춤 크기가 픽셀 수 절반 이하로 줄어들면 `fast_image_resize`로 창 맞춤 크기(올림)까지 축소해 원본 버퍼를 즉시 해제함. `Decoded.w/h`는 원본 크기(배율·100%·정보 표시), `pw/ph`는 버퍼 크기(복사·리사이즈·nearest)로 구분함. 목표 배율이 축소본 해상도를 넘으면 현재 장 원본을 대기열 맨 앞에 요청하고, 오기 전에는 축소본을 화면 영역만 nearest로 그림. 원본이 오면 버퍼만 교체(배율·위치 유지, 리사이즈 캐시 키에 `pw` 포함), 맞춤으로 돌아오거나 장을 넘기면 해제. 창이 뜨기 전 첫 디코딩은 `settings.json`의 `view_width/height`(없으면 논리 크기 ×2)로 창 크기를 추정함 (winit은 이벤트 루프 전에 모니터 정보를 못 줌).
+- **큰 이미지 맞춤 축소** (`decode_fit`, jpeg-decoder 0.3.2 / fast_image_resize): 8MP 이상, 8비트 SOF0/SOF1, 회색/YCbCr, 첫 SOS가 모든 성분을 담은 JPEG은 헤더를 직접 파싱해 EXIF 방향을 반영한 목표 크기(`max(창 크기, 현재 모니터 전체 크기)`)를 채우는 가장 작은 1/2·1/4·1/8로 디코딩함 (방향 8종은 image의 `apply_orientation`). 그 밖의 8MP 이상 정지 이미지(HEIC·PNG·AVIF·JXL·progressive JPEG 등, 애니메이션·SVG 제외)는 일반 디코딩 뒤 맞춤 크기가 픽셀 수 절반 이하로 줄어들면 `fast_image_resize`로 목표 크기(올림)까지 축소해 원본 버퍼를 즉시 해제함. `Decoded.w/h`는 원본 크기(배율·100%·정보 표시), `pw/ph`는 버퍼 크기(복사·리사이즈·nearest)로 구분함. 목표 배율이 축소본 해상도를 넘으면 현재 장 원본을 대기열 맨 앞에 요청하고(기존 원본 대기열은 교체, 불필요해지면 취소), 오기 전에는 축소본을 화면 영역만 nearest로 그림. 원본이 오면 버퍼만 교체(배율·위치 유지, 리사이즈 캐시 키에 `pw` 포함), 맞춤으로 돌아오거나 장을 넘기면 해제. 창이 뜨기 전 첫 디코딩은 `settings.json`의 `view_width/height`(없으면 논리 크기 ×2)와 기본 모니터 크기 중 큰 쪽으로 추정함.
 - **압축파일 핸들 재사용**: zip/7z/tar는 `Reader`가 핸들을 열어둔 채 재사용함. 전체를 풀지 않고 필요한 항목만 읽음. zip은 이름 대신 인덱스로 찾음.
 - **zip 목록**: 중앙 디렉터리만 읽음 (`by_index_data`, 로컬 헤더는 항목을 읽을 때). 로컬 헤더가 깨진 항목은 목록에 남고 열 때 오류로 표시됨.
 - **zip 파일명 인코딩**: UTF-8이 아닌 이름들을 모아 chardetng로 한 번에 추정 (encoding_rs로 변환).
 - **tar**: `entries_with_seek()`로 본문을 읽지 않고 헤더만 건너뛰며 목록 작성, 각 항목의 데이터 위치/크기를 기록해 두고 바로 seek해서 읽음. 목록 때 512바이트 패딩까지 파일 크기 안인지 검사함 (seek은 EOF를 넘어도 성공하므로). 패딩이 잘린 TAR은 거부됨.
 - **7z 커서** (`SzCursor`): 솔리드 블록을 전용 스레드가 순서대로 풀고 크기 0 채널로 한 장씩 넘김. 앞으로 넘기면 이어서 풀기만 해서 빠름. 저장 순서가 정렬 순서와 다르면(역순 등) 지나가는 항목 중 정렬 기준 다음 24장(`SZ_AHEAD`), 최대 32MB(`SZ_CACHE_MAX`)만 보관함. 커서가 살아있는 동안 LZMA 사전 메모리를 유지함.
-- **애니메이션** (`Player`): 프레임을 미리 다 풀지 않음. `Decoded`에는 첫 프레임 + 압축된 원본 바이트만 두고, 재생 스레드가 한 장씩 디코딩해서 크기 1 채널로 넘김 (메모리: 표시 1장 + 대기 1장 + 디코딩 중 1장). 이미지를 넘기면 `Player`가 drop되어 스레드도 종료됨. 재생 중일 때만 `ControlFlow::WaitUntil`, 정지/일시정지면 `Wait`.
+- **애니메이션** (`Player`): 프레임을 미리 다 풀지 않음. `Decoded`에는 첫 프레임 + 압축된 원본 바이트만 두고, 재생 스레드가 한 장씩 디코딩해서 크기 1 채널로 넘김 (메모리: 표시 1장 + 대기 1장 + 디코딩 중 1장). 이미지를 넘기면 `Player`가 drop되어 스레드도 종료됨. 재생 중일 때만 다음 마감까지 타임아웃 대기, 정지/일시정지면 `INFINITE` 대기.
 - **확대/축소 결과 캐시**: 결과가 1600만 픽셀(`SCALE_CACHE_MAX_PX`) 이하면 fast_image_resize로 고품질 리사이즈하고 캐시함. 그보다 크면 캐시 없이 매 프레임 nearest 샘플링해서 메모리 폭증을 막음.
-- **부드러운 확대/축소** (`ZoomAnim`): 110ms ease-out quart 보간(시작을 한 프레임 앞당겨 첫 프레임부터 움직임), 배율은 로그 공간에서 보간. 기준점(커서/화면 중앙) 아래 이미지 위치를 고정. 전환 중에는 리사이즈 캐시 없이 nearest 샘플링(창 크기만큼만), 끝난 뒤 한 번 고품질 리사이즈. 프레임 간격은 `FRAME_MIN`(8ms)으로 제한.
+- **부드러운 확대/축소** (`ZoomAnim`): 110ms ease-out quart 보간(시작을 한 프레임 앞당겨 첫 프레임부터 움직임), 배율은 로그 공간에서 보간. 기준점(커서/화면 중앙) 아래 이미지 위치를 고정. 전환 중과 마지막 줌 입력 후 150ms(`ZOOM_SETTLE`)·창 드래그 크기 조절(`WM_ENTERSIZEMOVE`~`WM_EXITSIZEMOVE`) 중에는 리사이즈 캐시 없이 nearest 샘플링(창 크기만큼만), 입력이 멈춘 뒤 한 번 고품질 리사이즈 및 필요 시 원본 요청. 프레임 간격은 `FRAME_MIN`(8ms)으로 제한.
 - **크기 한도**: 헤더에 적힌 크기로 거대한 메모리를 잡다 죽지 않도록 JXL/AVIF/HEIC는 `decode::MAX_PIXELS`(128M 픽셀), tar는 항목 범위를 파일 크기와 비교. JPEG은 `into_decoder` 경로가 출력 크기 검사를 안 거쳐서 `MAX_PIXELS`와 출력 512MiB를 직접 검사함 (jpeg-decoder 내부 버퍼도 512MiB). 그 밖의 일반 포맷은 image 크레이트 기본 한도(512MB).
 - **JXL**: EXIF를 읽은 뒤 렌더하고, 렌더 직후 `JxlImage`를 drop한 다음 u8 출력을 한 행씩 받아 `u32`로 변환함 (전체 u8 버퍼를 만들지 않음). 4MP 이상 단일 프레임 VarDCT(그룹 6줄 이상, 업샘플링 없음)는 `set_image_region`으로 가로 2등분해 렌더하며, 경계를 그룹 안쪽(16px 여유)에 둬 EPF/Gabor 패딩이 인접 그룹 1줄만 겹치게 함.
 - **AVIF**: rav1d `n_threads = min(4, 코어 수)`, `max_frame_delay = 1`. 알파 없는 4:2:0(identity 제외)은 전용 경로가 출력 `Vec<u32>`를 직접 채우고, 2행마다 색차를 한 번 계산하며, 100만 픽셀 이상이면 `thread::scope`로 2스레드 처리. 연산 순서를 일반 경로와 같게 둬서 출력이 비트 단위로 같음 (정수 근사 변환은 쓰지 않음).
 - **HEIC** (heifer 1.3.0 고정, `features = ["heic"]`): 기본 아이템만, 그리드·irot/imir·알파·ICC→sRGB는 heifer가 처리. 1MP 이상 8비트 무알파 HEVC 그리드는 타일 행 경계 수평 밴드로 `decode_region_srgb_rgba8`를 병렬 호출해(워커 수 ≤ min(8, 코어 수), 임시 버퍼 예산 128MiB) 단일 스레드 ICC 색변환과 이중 버퍼 피크를 줄임. 나머지(비그리드·알파·10/12비트·HDR)는 `min(4, 코어 수)` 전체 디코딩. 방향은 irot/imir만 적용하고 EXIF Orientation은 표시만 함. 판별은 확장자 또는 ftyp 브랜드(heic/heix/heim/heis/hevc/hevx/hevm/hevs, mif1 단독은 AVIF일 수 있어 제외). 확장자만 heic이고 ftyp가 아니면 일반 경로로 감. HEVC 특허는 개인용 소규모 배포라 감수하기로 결정함 (소스 라이선스와 별개).
-- **폰트**: 시스템 폰트를 mmap으로 열어 씀 (CJK 폰트 ~20MB를 통째로 읽지 않음). fc-match는 기본 폰트 1회만 실행.
+- **폰트**: Windows 시스템 폰트를 mmap으로 열어 씀 (CJK 폰트 ~20MB를 통째로 읽지 않음).
 - **SVG**: `Decoded.svg`에 벡터 트리를 두고, 기본은 적힌 크기(긴 변 최대 4096) 한 장만 그림. 배율이 바뀌면 리사이즈 대신 그 크기로 다시 그려 캐시 (전환 중엔 기본 렌더를 nearest). 1600만 픽셀 초과 배율은 화면에 보이는 영역만 그때그때 벡터로 그림 (`render_svg_region`).
-- **대기 방식 이벤트 루프**: `ControlFlow::Wait`라서 입력이 없으면 CPU를 안 씀 (애니메이션 재생·확대/축소 전환 중만 예외).
+- **대기 방식 이벤트 루프**: 입력이 없으면 `MsgWaitForMultipleObjectsEx(..., INFINITE)`로 CPU를 안 씀 (애니메이션 재생·확대/축소·스크롤 전환 중만 `CreateWaitableTimerExW(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)` 고해상도 타이머로 다음 마감 시각까지 대기, 미지원 시 ms 폴백).
 - **릴리스 프로필**: `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`.
 - 의존성 기능은 필요한 것만 켬 (`image`는 `default-features = false`, `resvg`의 text 기능 꺼짐 등). 기능을 켤 때 바이너리 크기와 메모리 영향을 확인할 것.
 
@@ -80,7 +81,7 @@ Windows exe는 시스템 DLL만 참조해야 함 (`x86_64-w64-mingw32-objdump -p
 테스트:
 
 ```sh
-cargo test --release                                                # 정렬, 압축파일 읽기(tests/fixtures), uri-list
+cargo test --release                                                # 정렬, 압축파일 읽기(tests/fixtures)
 PROBE=<파일|폴더|압축파일> cargo test --release probe -- --ignored --nocapture   # 항목별 디코딩 결과/시간
 ```
 

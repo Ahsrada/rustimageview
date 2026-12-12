@@ -2,6 +2,7 @@
 
 use std::io::Cursor;
 use std::sync::Arc;
+#[cfg(windows)]
 use std::time::Duration;
 
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
@@ -30,8 +31,11 @@ pub struct Decoded {
 
 #[derive(Clone)]
 pub struct Anim {
+    #[cfg(windows)]
     pub format: ImageFormat,
+    #[cfg(windows)]
     pub data: Arc<[u8]>,
+    #[cfg(windows)]
     pub first_delay: Duration,
 }
 
@@ -237,12 +241,17 @@ fn decode_raster(data: Vec<u8>, ext: &str, exif: &mut Vec<String>) -> Result<(Ou
             let mut frames = frames(f, data.clone()).map_err(|e| e.to_string())?;
             let first = frames.next().ok_or("no frames")?.map_err(|e| e.to_string())?;
             let animated = f != ImageFormat::Gif || matches!(frames.next(), Some(Ok(_)));
+            #[cfg(windows)]
             let first_delay = frame_delay(&first);
             let buf = first.into_buffer();
             let (w, h) = buf.dimensions();
             let px = rgba_to_px(buf.as_raw());
             let name = if f == ImageFormat::Png { "APNG".into() } else { format };
-            return Ok(((w, h, px, name), animated.then(|| Anim { format: f, data, first_delay })));
+            #[cfg(windows)]
+            let anim = animated.then(|| Anim { format: f, data, first_delay });
+            #[cfg(not(windows))]
+            let anim = animated.then_some(Anim {});
+            return Ok(((w, h, px, name), anim));
         }
     }
     let mut dec = reader.into_decoder().map_err(|e| e.to_string())?;
@@ -301,6 +310,7 @@ pub fn check_size(w: u32, h: u32) -> Result<(), String> {
     if w as u64 * h as u64 > MAX_PIXELS { Err(format!("image too large: {w}×{h}")) } else { Ok(()) }
 }
 
+#[cfg(windows)]
 pub fn frame_delay(f: &image::Frame) -> Duration {
     let (n, d) = f.delay().numer_denom_ms();
     let ms = if d == 0 { 0 } else { n / d };

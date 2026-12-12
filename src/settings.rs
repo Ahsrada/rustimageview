@@ -1,12 +1,13 @@
 //! 실행 파일과 같은 폴더의 settings.json (포터블: 설정이 exe와 함께 다님)
 
+#[cfg(windows)]
 use std::path::PathBuf;
 
 pub struct Settings {
     /// 일반(최대화/전체화면 아닌) 상태의 크기, 논리 픽셀
     pub window_width: f64,
     pub window_height: f64,
-    /// 일반 상태의 위치, 물리 픽셀 (Wayland는 위치를 알 수 없어 None)
+    /// 일반 상태의 위치, 물리 픽셀
     pub window_x: Option<i32>,
     pub window_y: Option<i32>,
     pub maximized: bool,
@@ -19,6 +20,8 @@ pub struct Settings {
     /// true: 휠 = 확대/축소, Ctrl+휠 = 이동 / false: 반대
     pub wheel_zoom: bool,
     pub reset_zoom_on_navigation: bool,
+    /// 제목줄 테마: 0=시스템(기본), 1=라이트, 2=다크
+    pub theme: u8,
 }
 
 impl Default for Settings {
@@ -36,15 +39,18 @@ impl Default for Settings {
             show_exif: false,
             wheel_zoom: true,
             reset_zoom_on_navigation: false,
+            theme: 0,
         }
     }
 }
 
+#[cfg(windows)]
 fn path() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.with_file_name("settings.json"))
 }
 
 impl Settings {
+    #[cfg(windows)]
     pub fn load() -> Self {
         path().and_then(|p| std::fs::read_to_string(p).ok())
             .as_deref().map(Self::from_json).unwrap_or_default()
@@ -66,10 +72,15 @@ impl Settings {
             show_exif: flag(s, "show_exif").unwrap_or(d.show_exif),
             wheel_zoom: flag(s, "wheel_zoom").unwrap_or(d.wheel_zoom),
             reset_zoom_on_navigation: flag(s, "reset_zoom_on_navigation").unwrap_or(d.reset_zoom_on_navigation),
+            theme: num(s, "theme")
+                .filter(|&v| (0.0..=2.0).contains(&v) && v.fract() == 0.0)
+                .map(|v| v as u8)
+                .unwrap_or(d.theme),
         }
     }
 
     /// 쓰기 실패(읽기 전용 폴더 등)는 무시: 다음 실행에 기본값을 쓸 뿐
+    #[cfg(windows)]
     pub fn save(&self) {
         if let Some(p) = path() {
             let _ = std::fs::write(p, self.to_json());
@@ -86,7 +97,7 @@ impl Settings {
             _ => String::new(),
         };
         format!(
-            "{{\n  \"window_width\": {},\n  \"window_height\": {},\n{pos}{view}  \"maximized\": {},\n  \"fullscreen\": {},\n  \"show_info\": {},\n  \"show_exif\": {},\n  \"wheel_zoom\": {},\n  \"reset_zoom_on_navigation\": {}\n}}\n",
+            "{{\n  \"window_width\": {},\n  \"window_height\": {},\n{pos}{view}  \"maximized\": {},\n  \"fullscreen\": {},\n  \"show_info\": {},\n  \"show_exif\": {},\n  \"wheel_zoom\": {},\n  \"reset_zoom_on_navigation\": {},\n  \"theme\": {}\n}}\n",
             self.window_width.round(),
             self.window_height.round(),
             self.maximized,
@@ -95,6 +106,7 @@ impl Settings {
             self.show_exif,
             self.wheel_zoom,
             self.reset_zoom_on_navigation,
+            self.theme.min(2),
         )
     }
 }
@@ -155,6 +167,20 @@ mod tests {
             assert_eq!(loaded.reset_zoom_on_navigation, reset_zoom_on_navigation);
             assert!(!loaded.wheel_zoom);
         }
+    }
+
+    #[test]
+    fn theme_defaults_to_system_round_trips_and_clamps_invalid() {
+        use super::Settings;
+
+        assert_eq!(Settings::from_json("{}").theme, 0);
+        for theme in 0..=2 {
+            let saved = Settings { theme, ..Settings::default() };
+            assert_eq!(Settings::from_json(&saved.to_json()).theme, theme);
+        }
+        assert_eq!(Settings::from_json(r#"{"theme": 3}"#).theme, 0);
+        assert_eq!(Settings::from_json(r#"{"theme": -1}"#).theme, 0);
+        assert_eq!(Settings::from_json(r#"{"theme": 1.5}"#).theme, 0);
     }
 
     #[test]

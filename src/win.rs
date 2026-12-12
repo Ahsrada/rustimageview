@@ -17,7 +17,8 @@ use windows_sys::Win32::System::DataExchange::{
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::Ole::{CF_BITMAP, CF_DIB, CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_MOVE};
 use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW,
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW,
+    RegDeleteTreeW, RegGetValueW, RegSetKeyValueW,
 };
 use windows_sys::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED, CheckDlgButton, IsDlgButtonChecked};
 use windows_sys::Win32::UI::Shell::{
@@ -347,7 +348,7 @@ fn recycle_file(hwnd: HWND, path: &Path) -> io::Result<()> {
     let op = shell::CoCreateInstance::<shell::IFileOperation>(
         &co::CLSID::FileOperation, None::<&shell::IUnknown>, co::CLSCTX::INPROC_SERVER,
     ).map_err(hresult)?;
-    // SAFETY: winit이 소유하고 있는 창의 HWND를 빌림
+    // SAFETY: 앱이 소유하고 있는 창의 HWND를 빌림
     op.SetOwnerWindow(&unsafe { shell::HWND::from_ptr(hwnd as _) }).map_err(hresult)?;
     op.SetOperationFlags(
         co::FOF::ALLOWUNDO | co::FOF::WANTNUKEWARNING | co::FOF::NORECURSION | co::FOF::NO_CONNECTED_ELEMENTS,
@@ -369,6 +370,35 @@ fn recycle_file(hwnd: HWND, path: &Path) -> io::Result<()> {
     match path.symlink_metadata() {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         _ => Err(io::Error::other("파일이 휴지통으로 이동하지 않음")),
+    }
+}
+
+/// 작업표시줄 전체화면 알림용 ITaskbarList2 래퍼 (처음 필요할 때 1회 생성해 재사용)
+pub struct Taskbar {
+    // ITaskbarList2를 먼저 Release한 뒤 CoUninitialize가 실행되도록 선언 순서 유지
+    list: winsafe::ITaskbarList2,
+    _com: winsafe::guard::CoUninitializeGuard,
+}
+
+impl Taskbar {
+    pub fn new() -> Option<Self> {
+        use winsafe::{self as shell, co, prelude::*};
+        let com = shell::CoInitializeEx(co::COINIT::APARTMENTTHREADED).ok()?;
+        let list = shell::CoCreateInstance::<shell::ITaskbarList2>(
+            &co::CLSID::TaskbarList,
+            None::<&shell::IUnknown>,
+            co::CLSCTX::ALL,
+        )
+        .ok()?;
+        list.HrInit().ok()?;
+        Some(Self { list, _com: com })
+    }
+
+    pub fn mark_fullscreen(&self, hwnd: HWND, fullscreen: bool) {
+        use winsafe::{self as shell, prelude::*};
+        // SAFETY: 앱이 소유하고 있는 유효한 창의 HWND를 빌림
+        let h = unsafe { shell::HWND::from_ptr(hwnd as _) };
+        let _ = self.list.MarkFullscreenWindow(&h, fullscreen);
     }
 }
 
@@ -437,26 +467,57 @@ fn unregister(ext: &str, id: &str) {
     }
 }
 
+/// 시스템 앱 테마가 다크인지 조회 (AppsUseLightTheme == 0이면 다크)
+pub fn is_dark_theme(theme: u8) -> bool {
+    match theme {
+        1 => false,
+        2 => true,
+        _ => {
+            let sub = w("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+            let name = w("AppsUseLightTheme");
+            let mut val: u32 = 1;
+            let mut size = size_of::<u32>() as u32;
+            // SAFETY: DWORD 버퍼 크기(4바이트)를 전달해 현재 사용자 테마 값을 읽음
+            let r = unsafe {
+                RegGetValueW(
+                    HKEY_CURRENT_USER,
+                    sub.as_ptr(),
+                    name.as_ptr(),
+                    RRF_RT_REG_DWORD,
+                    null_mut(),
+                    (&mut val as *mut u32).cast(),
+                    &mut size,
+                )
+            };
+            r == 0 && val == 0
+        }
+    }
+}
+
 /// 환경설정 대화상자 (assets/rustimgview.rc의 100번)
 const ID_WHEEL_ZOOM: i32 = 910;
 const ID_WHEEL_NAV: i32 = 911;
 const ID_RESET_ZOOM: i32 = 912;
+const ID_THEME_SYSTEM: i32 = 913;
+const ID_THEME_LIGHT: i32 = 914;
+const ID_THEME_DARK: i32 = 915;
 
-fn pack_view_options(wheel_zoom: bool, reset_zoom: bool) -> isize {
-    wheel_zoom as isize | ((reset_zoom as isize) << 1)
+fn pack_view_options(wheel_zoom: bool, reset_zoom: bool, theme: u8) -> isize {
+    wheel_zoom as isize | ((reset_zoom as isize) << 1) | ((theme.min(2) as isize) << 2)
 }
 
-fn unpack_view_options(options: isize) -> (bool, bool) {
-    (options & 1 != 0, options & 2 != 0)
+fn unpack_view_options(options: isize) -> (bool, bool, u8) {
+    let theme = ((options >> 2) & 3) as u8;
+    (options & 1 != 0, options & 2 != 0, if theme <= 2 { theme } else { 0 })
 }
 
-/// 환경설정 대화상자. 적용하면 (휠 확대, 장 이동 시 줌 초기화), 취소하면 None.
-pub fn preferences(hwnd: HWND, wheel_zoom: bool, reset_zoom: bool) -> Option<(bool, bool)> {
-    let selected = pack_view_options(wheel_zoom, reset_zoom);
+/// 환경설정 대화상자. 적용하면 (휠 확대, 장 이동 시 줌 초기화, 테마), 취소하면 None.
+pub fn preferences(hwnd: HWND, wheel_zoom: bool, reset_zoom: bool, theme: u8) -> Option<(bool, bool, u8)> {
+    let selected = pack_view_options(wheel_zoom, reset_zoom, theme);
     // SAFETY: 인스턴스 0은 현재 exe에 포함된 리소스를 사용함
     let r = unsafe { DialogBoxParamW(0, 100 as _, hwnd, Some(dlg_proc), selected) };
     // 0은 취소, -1은 대화상자 생성 실패.
-    (1..=4).contains(&r).then(|| unpack_view_options(r - 1))
+    (1..=12).contains(&r).then(|| unpack_view_options(r - 1))
 }
 
 unsafe extern "system" fn dlg_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
@@ -470,11 +531,17 @@ unsafe extern "system" fn dlg_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
     match msg {
         WM_INITDIALOG => {
             set_all(&|i| is_registered(ASSOC_GROUPS[i].1[0]));
-            let (wheel_zoom, reset_zoom) = unpack_view_options(lp);
+            let (wheel_zoom, reset_zoom, theme) = unpack_view_options(lp);
+            let theme_id = match theme {
+                1 => ID_THEME_LIGHT,
+                2 => ID_THEME_DARK,
+                _ => ID_THEME_SYSTEM,
+            };
             // SAFETY: h는 이 대화상자
             unsafe {
                 CheckDlgButton(h, if wheel_zoom { ID_WHEEL_ZOOM } else { ID_WHEEL_NAV }, BST_CHECKED);
                 CheckDlgButton(h, ID_RESET_ZOOM, if reset_zoom { BST_CHECKED } else { BST_UNCHECKED });
+                CheckDlgButton(h, theme_id, BST_CHECKED);
             }
             1
         }
@@ -482,11 +549,21 @@ unsafe extern "system" fn dlg_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             match (wp & 0xFFFF) as i32 {
                 1 => {
                     // SAFETY: h는 이 대화상자
-                    let wheel_zoom = unsafe { IsDlgButtonChecked(h, ID_WHEEL_ZOOM) } == BST_CHECKED;
-                    let reset_zoom = unsafe { IsDlgButtonChecked(h, ID_RESET_ZOOM) } == BST_CHECKED;
+                    let (wheel_zoom, reset_zoom, theme) = unsafe {
+                        let wz = IsDlgButtonChecked(h, ID_WHEEL_ZOOM) == BST_CHECKED;
+                        let rz = IsDlgButtonChecked(h, ID_RESET_ZOOM) == BST_CHECKED;
+                        let th = if IsDlgButtonChecked(h, ID_THEME_LIGHT) == BST_CHECKED {
+                            1
+                        } else if IsDlgButtonChecked(h, ID_THEME_DARK) == BST_CHECKED {
+                            2
+                        } else {
+                            0
+                        };
+                        (wz, rz, th)
+                    };
                     apply(h);
                     // SAFETY: 모달 대화상자 종료
-                    unsafe { EndDialog(h, 1 + pack_view_options(wheel_zoom, reset_zoom)) };
+                    unsafe { EndDialog(h, 1 + pack_view_options(wheel_zoom, reset_zoom, theme)) };
                 }
                 2 => unsafe {
                     EndDialog(h, 0);
