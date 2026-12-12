@@ -331,20 +331,75 @@ fn is_jxl(d: &[u8]) -> bool {
     d.starts_with(&[0xFF, 0x0A]) || d.starts_with(&[0, 0, 0, 0x0C, b'J', b'X', b'L', b' '])
 }
 
+/// 큰 단일 프레임 VarDCT JXL을 가로 2등분할 Y 좌표 (방향 적용 후 기준).
+/// 경계를 그룹(보통 256px) 안쪽에 둬 EPF/Gabor 패딩이 인접 그룹 1줄만 겹치게 함.
+fn jxl_strip_split(img: &jxl_oxide::JxlImage) -> Option<u32> {
+    let (w, h) = (img.width(), img.height());
+    if (w as u64) * (h as u64) < 4_000_000 || img.num_loaded_frames() != 1 {
+        return None;
+    }
+    let fh = img.frame_header(0)?;
+    let ih = img.image_header();
+    if fh.encoding != jxl_oxide::frame::Encoding::VarDct
+        || !fh.frame_type.is_normal_frame()
+        || !fh.is_last
+        || fh.x0 != 0
+        || fh.y0 != 0
+        || fh.width != ih.size.width
+        || fh.height != ih.size.height
+        || fh.upsampling != 1
+        || fh.ec_upsampling.iter().any(|&u| u != 1)
+    {
+        return None;
+    }
+    let g = fh.group_dim();
+    let groups = h.div_ceil(g);
+    if groups < 6 {
+        return None;
+    }
+    // 16px 여유로 EPF(최대 6) + Gabor(1) + YCbCr(1) + 8px 정렬 패딩을 그룹 안에 가둠.
+    let raw_split = ((groups / 2) * g).saturating_sub(16);
+    let split = if matches!(ih.metadata.orientation, 3 | 4 | 7 | 8) {
+        h.checked_sub(raw_split)?
+    } else {
+        raw_split
+    };
+    (split > 0 && split < h).then_some(split)
+}
+
 fn decode_jxl(data: &[u8], exif: &mut Vec<String>) -> Result<Out, String> {
-    let img = jxl_oxide::JxlImage::builder().read(Cursor::new(data)).map_err(|e| e.to_string())?;
-    check_size(img.width(), img.height())?;
+    let mut img = jxl_oxide::JxlImage::builder().read(Cursor::new(data)).map_err(|e| e.to_string())?;
+    let (w, h) = (img.width(), img.height());
+    check_size(w, h)?;
     if let Ok(jxl_oxide::AuxBoxData::Data(raw)) = img.aux_boxes().first_exif() {
         if let Some(tiff) = raw.payload().get(raw.tiff_header_offset() as usize..).filter(|tiff| tiff.len() <= 1024 * 1024) {
             *exif = crate::metadata::from_tiff(tiff.to_vec());
         }
     }
+    if let Some(split) = jxl_strip_split(&img) {
+        img.set_image_region(jxl_oxide::CropInfo { left: 0, top: 0, width: w, height: split });
+        let top = img.render_frame(0).map_err(|e| e.to_string())?;
+        let mut px = Vec::with_capacity(w as usize * h as usize);
+        append_jxl_render(&top, &mut px);
+        drop(top);
+        img.set_image_region(jxl_oxide::CropInfo { left: 0, top: split, width: w, height: h - split });
+        let bottom = img.render_frame(0).map_err(|e| e.to_string())?;
+        // Render가 출력 평면을 소유하므로 디코더 캐시는 픽셀 변환 전에 해제함.
+        drop(img);
+        append_jxl_render(&bottom, &mut px);
+        return Ok((w, h, px, "JXL".into()));
+    }
     let render = img.render_frame(0).map_err(|e| e.to_string())?;
     // Render가 출력 평면을 소유하므로 디코더 캐시는 픽셀 변환 전에 해제함.
     drop(img);
+    let mut px = Vec::with_capacity(w as usize * h as usize);
+    append_jxl_render(&render, &mut px);
+    Ok((w, h, px, "JXL".into()))
+}
+
+fn append_jxl_render(render: &jxl_oxide::Render, px: &mut Vec<u32>) {
     let mut stream = render.stream();
     let (w, h, c) = (stream.width(), stream.height(), stream.channels() as usize);
-    let mut px = Vec::with_capacity(w as usize * h as usize);
     let mut row = vec![0u8; w as usize * c];
     for _ in 0..h {
         stream.write_to_buffer(&mut row);
@@ -355,7 +410,6 @@ fn decode_jxl(data: &[u8], exif: &mut Vec<String>) -> Result<Out, String> {
             _ => px.extend(row.chunks_exact(c).map(|p| blend(p[0], p[1], p[2], p[3]))),
         }
     }
-    Ok((w, h, px, "JXL".into()))
 }
 
 /// 기본 크기는 SVG에 적힌 크기 그대로 (긴 변 최대 4096px). 확대/축소는 render_svg로 다시 그림
@@ -512,5 +566,23 @@ mod tests {
             let close = (0..3).all(|c| ((p >> (8 * c)) & 0xFF).abs_diff((exp >> (8 * c)) & 0xFF) <= 4);
             assert!(close, "quadrant {i}: {p:06x} vs {exp:06x}");
         }
+    }
+
+    #[test]
+    fn jxl_strip_decode_matches_full_render() {
+        const SAMPLE: &[u8] = include_bytes!("../tests/fixtures/strip-o7.jxl");
+        let img = jxl_oxide::JxlImage::builder().read(Cursor::new(SAMPLE)).unwrap();
+        assert_eq!(img.image_header().metadata.orientation, 7);
+        assert!(jxl_strip_split(&img).is_some());
+        let (w, h) = (img.width(), img.height());
+        let render = img.render_frame(0).unwrap();
+        drop(img);
+        let mut full = Vec::with_capacity(w as usize * h as usize);
+        append_jxl_render(&render, &mut full);
+
+        let mut exif = Vec::new();
+        let (dw, dh, px, fmt) = decode_jxl(SAMPLE, &mut exif).unwrap();
+        assert_eq!((dw, dh, fmt.as_str()), (w, h, "JXL"));
+        assert!(px == full, "strip decode differed from full render");
     }
 }
