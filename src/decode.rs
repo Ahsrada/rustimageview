@@ -14,7 +14,7 @@ pub struct Decoded {
     /// 원본 크기 (방향 보정 후). 배율·정보 표시 기준
     pub w: u32,
     pub h: u32,
-    /// px 버퍼 크기. 큰 JPEG의 맞춤용 축소본이면 w/h보다 작음
+    /// px 버퍼 크기. 큰 이미지의 맞춤용 축소본이면 w/h보다 작음
     pub pw: u32,
     pub ph: u32,
     /// 첫 프레임 (정지 이미지는 이것뿐)
@@ -67,15 +67,61 @@ pub fn decode(data: Vec<u8>, name: &str) -> Result<Decoded, String> {
 /// 축소 디코딩을 시도할 최소 원본 크기
 const SCALE_MIN_PX: u64 = 8_000_000;
 
-/// 맞춤 보기용: 8MP 이상 baseline JPEG은 창(vw×vh)을 채우는 가장 작은 1/2~1/8 축소본만 디코딩.
-/// 나머지와 실패는 decode()와 같음. viewport는 축소 대상일 때만 호출 (창이 아직 없으면 기다림)
+/// 맞춤 보기용: 8MP 이상 baseline JPEG은 창(vw×vh)을 채우는 가장 작은 1/2~1/8 축소본만 디코딩,
+/// 그 외 큰 정지 이미지(비-JPEG·progressive JPEG 등)는 디코딩 후 창 맞춤 크기로 줄여 원본 버퍼를 버림.
+/// viewport는 축소 대상일 때만 호출
 pub fn decode_fit(data: Vec<u8>, name: &str, viewport: impl FnOnce() -> Option<(u32, u32)>) -> Result<Decoded, String> {
+    let mut vp = None;
+    let mut viewport = Some(viewport);
+    let mut get_vp = || *vp.get_or_insert_with(|| viewport.take().and_then(|f| f()));
     if let Some(head) = jpeg_header(&data).filter(|j| j.w as u64 * j.h as u64 >= SCALE_MIN_PX) {
-        if let Some(d) = viewport().and_then(|v| decode_jpeg_scaled(&data, &head, v)) {
+        if let Some(d) = get_vp().and_then(|v| decode_jpeg_scaled(&data, &head, v)) {
             return Ok(d);
         }
     }
-    decode(data, name)
+    let mut d = decode(data, name)?;
+    if d.anim.is_none() && d.svg.is_none() && d.w as u64 * d.h as u64 >= SCALE_MIN_PX {
+        if let Some(v) = get_vp() {
+            shrink_to_fit(&mut d, v);
+        }
+    }
+    Ok(d)
+}
+
+/// 큰 정지 이미지의 캐시 메모리 절감: 창 맞춤 크기로 줄여 버퍼만 교체하고 원본은 즉시 해제
+fn shrink_to_fit(d: &mut Decoded, (vw, vh): (u32, u32)) {
+    if vw == 0 || vh == 0 {
+        return;
+    }
+    let s = (vw as f64 / d.w as f64).min(vh as f64 / d.h as f64).min(1.0);
+    // 맞춤 보기에서 원본 재요청이 바로 걸리지 않도록 올림해 맞춤 배율 이상을 보장
+    let tw = ((d.w as f64 * s).ceil() as u32).max(1);
+    let th = ((d.h as f64 * s).ceil() as u32).max(1);
+    // 픽셀 수가 절반 이하로 줄어들 때만 축소해 불필요한 리사이즈·재디코딩 방지
+    if tw >= d.w || th >= d.h || tw as u64 * th as u64 * 2 > d.w as u64 * d.h as u64 {
+        return;
+    }
+    let mut resizer = fast_image_resize::Resizer::new();
+    let px = resize(&mut resizer, &d.px, d.pw, d.ph, tw, th);
+    d.px = px;
+    d.pw = tw;
+    d.ph = th;
+}
+
+pub fn resize(resizer: &mut fast_image_resize::Resizer, px: &[u32], w: u32, h: u32, sw: u32, sh: u32) -> Vec<u32> {
+    use fast_image_resize as fir;
+    let mut out = vec![0u32; sw as usize * sh as usize];
+    let src = fir::images::ImageRef::new(w, h, bytemuck::cast_slice(px), fir::PixelType::U8x4).unwrap();
+    let mut dst =
+        fir::images::Image::from_slice_u8(sw, sh, bytemuck::cast_slice_mut(&mut out), fir::PixelType::U8x4).unwrap();
+    let alg = if sw < w {
+        fir::ResizeAlg::Convolution(fir::FilterType::CatmullRom)
+    } else {
+        fir::ResizeAlg::Convolution(fir::FilterType::Bilinear)
+    };
+    let opts = fir::ResizeOptions::new().resize_alg(alg).use_alpha(false);
+    let _ = resizer.resize(&src, &mut dst, &opts);
+    out
 }
 
 struct JpegHeader<'a> {
@@ -434,6 +480,37 @@ mod tests {
         // 잘린 헤더는 패닉 없이 None
         for n in 0..jpeg.len().min(700) {
             let _ = jpeg_header(&jpeg[..n]);
+        }
+    }
+
+    #[test]
+    fn fit_decode_shrinks_big_png() {
+        use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+        let (w, h) = (4000u32, 2000u32);
+        let colors = [[220u8, 30, 30], [30, 200, 40], [40, 60, 210], [230, 220, 50]];
+        let mut raw = Vec::with_capacity((w * h * 3) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                raw.extend_from_slice(&colors[(y >= h / 2) as usize * 2 + (x >= w / 2) as usize]);
+            }
+        }
+        let mut png = Vec::new();
+        PngEncoder::new_with_quality(
+            &mut png,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::NoFilter,
+        )
+        .write_image(&raw, w, h, ExtendedColorType::Rgb8)
+        .unwrap();
+        let fit = decode_fit(png, "big.png", || Some((1280, 900))).unwrap();
+        assert_eq!((fit.w, fit.h), (w, h));
+        assert_eq!((fit.pw, fit.ph), (1280, 640));
+        assert_eq!(fit.px.len(), 1280 * 640);
+        for (i, (fx, fy)) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)].into_iter().enumerate() {
+            let p = fit.px[(fy * fit.ph as f64) as usize * fit.pw as usize + (fx * fit.pw as f64) as usize];
+            let exp = rgb(colors[i][0], colors[i][1], colors[i][2]);
+            let close = (0..3).all(|c| ((p >> (8 * c)) & 0xFF).abs_diff((exp >> (8 * c)) & 0xFF) <= 4);
+            assert!(close, "quadrant {i}: {p:06x} vs {exp:06x}");
         }
     }
 }

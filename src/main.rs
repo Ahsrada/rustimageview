@@ -48,7 +48,7 @@ enum UserEvent {
 
 // ───────────────────────── 백그라운드 로더 ─────────────────────────
 
-/// (장 번호, 원본 요청 ID). ID가 없으면 맞춤 보기용(큰 JPEG은 축소본)
+/// (장 번호, 원본 요청 ID). ID가 없으면 맞춤 보기용(큰 이미지는 축소본)
 type Job = (usize, Option<u64>);
 
 struct LoaderState {
@@ -56,6 +56,8 @@ struct LoaderState {
     inflight: Option<Job>,
     /// 맞춤 축소본 크기를 정할 창 크기 (물리 픽셀)
     viewport: Option<(u32, u32)>,
+    /// 다음 장을 맞춤 축소본으로 디코딩할지 (확대 유지 이동 시 2회 디코딩 방지)
+    fit: bool,
     stop: bool,
 }
 
@@ -64,9 +66,15 @@ struct Loader {
 }
 
 impl Loader {
-    fn new(src: Source, generation: u64, viewport: Option<(u32, u32)>, proxy: EventLoopProxy<UserEvent>) -> Self {
+    fn new(
+        src: Source,
+        generation: u64,
+        viewport: Option<(u32, u32)>,
+        fit: bool,
+        proxy: EventLoopProxy<UserEvent>,
+    ) -> Self {
         let shared = Arc::new((
-            Mutex::new(LoaderState { queue: VecDeque::new(), inflight: None, viewport, stop: false }),
+            Mutex::new(LoaderState { queue: VecDeque::new(), inflight: None, viewport, fit, stop: false }),
             Condvar::new(),
         ));
         let sh = shared.clone();
@@ -90,7 +98,8 @@ impl Loader {
                 let name = &src.entries[idx].name;
                 let res = reader.read(idx).map_err(|e| e.to_string()).and_then(|d| match full {
                     Some(_) => decode::decode(d, name),
-                    None => decode::decode_fit(d, name, || sh.0.lock().unwrap().viewport),
+                    None if sh.0.lock().unwrap().fit => decode::decode_fit(d, name, || sh.0.lock().unwrap().viewport),
+                    None => decode::decode(d, name),
                 });
                 sh.0.lock().unwrap().inflight = None;
                 if proxy.send_event(UserEvent::Loaded { generation, idx, img: Arc::new(res), full }).is_err() {
@@ -121,6 +130,10 @@ impl Loader {
         let (m, cv) = &*self.shared;
         m.lock().unwrap().viewport = Some(v);
         cv.notify_one();
+    }
+
+    fn set_fit(&self, fit: bool) {
+        self.shared.0.lock().unwrap().fit = fit;
     }
 }
 
@@ -429,7 +442,13 @@ impl App {
         self.finish_zoom();
         self.generation += 1;
         self.loader = None; // 이전 인덱스로 요청한 작업은 더 이상 사용하지 않음
-        self.loader = Some(Loader::new(self.src.clone(), self.generation, self.viewport, self.proxy.clone()));
+        self.loader = Some(Loader::new(
+            self.src.clone(),
+            self.generation,
+            self.viewport,
+            self.decode_as_fit(),
+            self.proxy.clone(),
+        ));
         self.cache.clear();
         self.full = None;
         self.shown = None;
@@ -524,6 +543,17 @@ impl App {
         }
     }
 
+    fn decode_as_fit(&self) -> bool {
+        let zoom = self.zoom_anim.as_ref().map_or(self.zoom, |z| z.end_mode);
+        next_page_uses_fit(zoom, self.settings.reset_zoom_on_navigation)
+    }
+
+    fn sync_loader_fit(&self) {
+        if let Some(l) = &self.loader {
+            l.set_fit(self.decode_as_fit());
+        }
+    }
+
     /// 확대해서 현재 장 축소본의 해상도를 넘으면 원본을 요청, 필요 없어지면 해제
     fn update_full(&mut self, ww: u32, wh: u32) {
         let Some(Ok(d)) = self.cache.get(&self.cur).map(|r| r.as_ref()) else { return };
@@ -577,6 +607,7 @@ impl App {
             (Some(g), Some((iw, ih))) => self.animate_zoom(z, scale_for_mode(z, iw, ih, g.ww, g.wh), None),
             _ => {
                 self.zoom = z;
+                self.sync_loader_fit();
                 self.redraw();
             }
         }
@@ -611,6 +642,7 @@ impl App {
             let start = Instant::now() - FRAME_MIN;
             self.zoom_anim = Some(ZoomAnim { s0: g.s, s1, start, p, a, end_mode });
         }
+        self.sync_loader_fit();
         self.redraw();
     }
 
@@ -625,6 +657,7 @@ impl App {
         if t >= 1.0 {
             self.zoom = z.end_mode;
             self.zoom_anim = None;
+            self.sync_loader_fit();
         } else {
             self.zoom = Zoom::Manual(s);
         }
@@ -915,6 +948,7 @@ impl App {
                 {
                     self.settings.wheel_zoom = wheel_zoom;
                     self.settings.reset_zoom_on_navigation = reset_zoom;
+                    self.sync_loader_fit();
                 }
             }
             None => {}
@@ -1015,7 +1049,7 @@ impl App {
                         if frame.as_ref().map(|(k, _)| *k) != Some(key) {
                             let v = match &d.svg {
                                 Some(t) => decode::render_svg(t, g.sw, g.sh),
-                                None => resize(&mut self.resizer, px, d.pw, d.ph, g.sw, g.sh),
+                                None => decode::resize(&mut self.resizer, px, d.pw, d.ph, g.sw, g.sh),
                             };
                             frame = Some((key, v));
                         }
@@ -1145,6 +1179,11 @@ impl App {
     }
 }
 
+/// 다음 장을 맞춤 축소본으로 디코딩할지 (확대 유지 이동 시 2회 디코딩 방지)
+fn next_page_uses_fit(zoom: Zoom, reset_zoom_on_navigation: bool) -> bool {
+    reset_zoom_on_navigation || zoom == Zoom::Fit
+}
+
 fn scale_for_mode(zoom: Zoom, iw: u32, ih: u32, ww: u32, wh: u32) -> f64 {
     let (fx, fy) = (ww as f64 / iw as f64, wh as f64 / ih as f64);
     match zoom {
@@ -1210,21 +1249,6 @@ fn draw_box(
         text.draw(buf, ww, y1, x0 as f32 + pad, base, l.as_ref(), color);
     }
     y0
-}
-
-fn resize(resizer: &mut fir::Resizer, px: &[u32], w: u32, h: u32, sw: u32, sh: u32) -> Vec<u32> {
-    let mut out = vec![0u32; sw as usize * sh as usize];
-    let src = fir::images::ImageRef::new(w, h, bytemuck::cast_slice(px), fir::PixelType::U8x4).unwrap();
-    let mut dst =
-        fir::images::Image::from_slice_u8(sw, sh, bytemuck::cast_slice_mut(&mut out), fir::PixelType::U8x4).unwrap();
-    let alg = if sw < w {
-        fir::ResizeAlg::Convolution(fir::FilterType::CatmullRom)
-    } else {
-        fir::ResizeAlg::Convolution(fir::FilterType::Bilinear)
-    };
-    let opts = fir::ResizeOptions::new().resize_alg(alg).use_alpha(false);
-    let _ = resizer.resize(&src, &mut dst, &opts);
-    out
 }
 
 fn human_size(b: u64) -> String {
@@ -1484,7 +1508,17 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{CLICK_DISTANCE, Click, DOUBLE_CLICK_TIME, Instant};
+    use super::{CLICK_DISTANCE, Click, DOUBLE_CLICK_TIME, Instant, Zoom, next_page_uses_fit};
+
+    #[test]
+    fn next_page_uses_fit_only_when_effective_zoom_is_fit() {
+        assert!(next_page_uses_fit(Zoom::Fit, false));
+        assert!(!next_page_uses_fit(Zoom::FitWidth, false));
+        assert!(!next_page_uses_fit(Zoom::Manual(1.0), false));
+        assert!(next_page_uses_fit(Zoom::Fit, true));
+        assert!(next_page_uses_fit(Zoom::FitWidth, true));
+        assert!(next_page_uses_fit(Zoom::Manual(2.0), true));
+    }
 
     #[test]
     fn double_click_requires_nearby_presses_in_time() {
