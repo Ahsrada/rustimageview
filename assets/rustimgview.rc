@@ -21,8 +21,9 @@
 19 ICON "icons/out/cb7.ico"
 20 ICON "icons/out/cbt.ico"
 21 ICON "icons/out/heic.ico"
+22 ICON "icons/out/raw.ico"
 
-100 DIALOGEX 0, 0, 268, 316
+100 DIALOGEX 0, 0, 268, 340
 STYLE DS_MODALFRAME | DS_CENTER | DS_SHELLFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "rustimgview 환경설정"
 FONT 9, "Segoe UI"
@@ -48,19 +49,22 @@ BEGIN
     AUTOCHECKBOX "CB7 (.cb7)", 1017, 140, 108, 124, 11
     AUTOCHECKBOX "CBT (.cbt)", 1018, 140, 120, 124, 11
     AUTOCHECKBOX "HEIC (.heic .heif)", 1019, 140, 132, 124, 11
-    LTEXT "Windows에서 다른 앱이 기본으로 지정돼 있으면 처음 열 때 앱을 고르라는 창이 뜨거나, 기본 앱 설정에서 바꿔야 함.", -1, 10, 150, 248, 20
-    LTEXT "마우스 휠:", -1, 10, 176, 248, 10
-    AUTORADIOBUTTON "휠 = 확대/축소,  Ctrl+휠 = 이동", 910, 12, 188, 248, 11, WS_GROUP | WS_TABSTOP
-    AUTORADIOBUTTON "휠 = 이동,  Ctrl+휠 = 확대/축소", 911, 12, 200, 248, 11
-    AUTOCHECKBOX "장 이동 시 창에 맞춤으로 초기화", 912, 12, 222, 248, 11, WS_GROUP | WS_TABSTOP
-    LTEXT "제목줄 테마:", -1, 10, 240, 248, 10
-    AUTORADIOBUTTON "시스템", 913, 12, 252, 66, 11, WS_GROUP | WS_TABSTOP
-    AUTORADIOBUTTON "라이트", 914, 82, 252, 66, 11
-    AUTORADIOBUTTON "다크", 915, 152, 252, 66, 11
-    AUTOCHECKBOX "이미 열린 창이 있어도 새 창으로 열기 (끄면 열린 창에서 엶)", 916, 12, 270, 248, 11, WS_GROUP | WS_TABSTOP
-    PUSHBUTTON "모두 선택", 900, 10, 290, 48, 14, WS_GROUP
-    PUSHBUTTON "모두 해제", 901, 62, 290, 48, 14
-    PUSHBUTTON "기본 앱 설정", 902, 114, 290, 54, 14
-    DEFPUSHBUTTON "적용", 1, 172, 290, 42, 14
-    PUSHBUTTON "취소", 2, 218, 290, 42, 14
+    AUTOCHECKBOX "RAW (.cr2 .cr3 .nef .arw .dng 등)", 1020, 12, 144, 248, 11
+    LTEXT "Windows에서 다른 앱이 기본으로 지정돼 있으면 처음 열 때 앱을 고르라는 창이 뜨거나, 기본 앱 설정에서 바꿔야 함.", -1, 10, 162, 248, 20
+    LTEXT "마우스 휠:", -1, 10, 188, 248, 10
+    AUTORADIOBUTTON "휠 = 확대/축소,  Ctrl+휠 = 이동", 910, 12, 200, 248, 11, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "휠 = 이동,  Ctrl+휠 = 확대/축소", 911, 12, 212, 248, 11
+    AUTOCHECKBOX "장 이동 시 창에 맞춤으로 초기화", 912, 12, 234, 248, 11, WS_GROUP | WS_TABSTOP
+    LTEXT "제목줄 테마:", -1, 10, 252, 248, 10
+    AUTORADIOBUTTON "시스템", 913, 12, 264, 66, 11, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "라이트", 914, 82, 264, 66, 11
+    AUTORADIOBUTTON "다크", 915, 152, 264, 66, 11
+    AUTOCHECKBOX "이미 열린 창이 있어도 새 창으로 열기 (끄면 열린 창에서 엶)", 916, 12, 282, 248, 11, WS_GROUP | WS_TABSTOP
+    LTEXT "", 920, 10, 302, 118, 10
+    PUSHBUTTON "github.com/Ahsrada/rustimageview", 921, 130, 299, 130, 14
+    PUSHBUTTON "모두 선택", 900, 10, 318, 48, 14, WS_GROUP
+    PUSHBUTTON "모두 해제", 901, 62, 318, 48, 14
+    PUSHBUTTON "기본 앱 설정", 902, 114, 318, 54, 14
+    DEFPUSHBUTTON "적용", 1, 172, 318, 42, 14
+    PUSHBUTTON "취소", 2, 218, 318, 42, 14
 END

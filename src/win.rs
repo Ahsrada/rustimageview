@@ -25,11 +25,12 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, DialogBoxParamW, EndDialog, GetCursorPos, MB_ICONINFORMATION, MB_OK,
-    IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
-    MessageBoxW, SW_SHOWNORMAL, SetForegroundWindow,
+    IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, HMENU,
+    MessageBoxW, SW_SHOWNORMAL, SetDlgItemTextW, SetForegroundWindow,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_COMMAND, WM_INITDIALOG,
 };
 
+use crate::orient::Op;
 use crate::source::ASSOC_GROUPS;
 use crate::window::{bitmap_info, w};
 use crate::{Zoom, decode::Decoded};
@@ -52,6 +53,7 @@ pub enum MenuCmd {
     Cut,
     Recycle,
     Preferences,
+    Transform(Op),
 }
 
 pub struct MenuState {
@@ -65,59 +67,100 @@ pub struct MenuState {
     pub editable: bool,
     pub multiple: bool,
     pub archive: bool,
+    pub rotatable: bool,
+}
+
+enum Item {
+    Cmd(MenuCmd, &'static str, u32),
+    Sep,
+    Sub(&'static str, Vec<Item>),
 }
 
 pub fn context_menu(hwnd: HWND, state: MenuState) -> Option<MenuCmd> {
+    use Item::{Cmd, Sep, Sub};
     use MenuCmd::*;
     let enabled = |on| if on { 0 } else { MF_GRAYED };
     let checked = |on| if on { MF_CHECKED } else { 0 };
     let orig = Zoom::Manual(1.0);
     let fullscreen = if state.fullscreen { "전체화면 해제\tF11" } else { "전체화면\tF11" };
     let playback = if state.paused == Some(true) { "애니메이션 재생\t." } else { "애니메이션 일시정지\t." };
-    let items = [
-        Some((View(orig), "원본 크기\t1", checked(state.zoom == orig))),
-        Some((View(Zoom::FitWidth), "너비에 맞춤\t2", checked(state.zoom == Zoom::FitWidth))),
-        Some((View(Zoom::Fit), "창에 맞춤\t3", checked(state.zoom == Zoom::Fit))),
-        Some((ZoomBy(1.25), "확대\t+", enabled(state.image))),
-        Some((ZoomBy(0.8), "축소\t-", enabled(state.image))),
-        None,
-        Some((First, "처음 장\tHome", enabled(state.multiple))),
-        Some((Step(-1), "이전 장\t←", enabled(state.multiple))),
-        Some((Step(1), "다음 장\t→", enabled(state.multiple))),
-        Some((Last, "마지막 장\tEnd", enabled(state.multiple))),
-        Some((Archive(-1), "이전 압축파일\t[", enabled(state.archive))),
-        Some((Archive(1), "다음 압축파일\t]", enabled(state.archive))),
-        None,
-        Some((CopyImage, "이미지 복사\tCtrl+C", enabled(state.image))),
-        Some((CopyFile, "파일 복사\tCtrl+Shift+C", enabled(state.editable))),
-        Some((Cut, "파일 잘라내기\tCtrl+X", enabled(state.editable))),
-        Some((Recycle, "휴지통으로 이동\tDelete", enabled(state.editable))),
-        None,
-        Some((Fullscreen, fullscreen, 0)),
-        Some((Playback, playback, enabled(state.paused.is_some()))),
-        Some((ToggleInfo, "정보 표시\tI", checked(state.info))),
-        Some((ToggleExif, "EXIF 정보 표시\tE", checked(state.exif))),
-        Some((Help, "도움말\tF1", checked(state.help))),
-        Some((Preferences, "환경설정...", 0)),
+    let mut items = vec![
+        Sub("보기", vec![
+            Cmd(View(orig), "원본 크기\t1", checked(state.zoom == orig)),
+            Cmd(View(Zoom::FitWidth), "너비에 맞춤\t2", checked(state.zoom == Zoom::FitWidth)),
+            Cmd(View(Zoom::Fit), "창에 맞춤\t3", checked(state.zoom == Zoom::Fit)),
+            Sep,
+            Cmd(ZoomBy(1.25), "확대\t+", enabled(state.image)),
+            Cmd(ZoomBy(0.8), "축소\t-", enabled(state.image)),
+            Sep,
+            Cmd(Fullscreen, fullscreen, 0),
+            Cmd(Playback, playback, enabled(state.paused.is_some())),
+        ]),
+        Sub("이동", vec![
+            Cmd(First, "처음 장\tHome", enabled(state.multiple)),
+            Cmd(Step(-1), "이전 장\t←", enabled(state.multiple)),
+            Cmd(Step(1), "다음 장\t→", enabled(state.multiple)),
+            Cmd(Last, "마지막 장\tEnd", enabled(state.multiple)),
+            Sep,
+            Cmd(Archive(-1), "이전 압축파일\t[", enabled(state.archive)),
+            Cmd(Archive(1), "다음 압축파일\t]", enabled(state.archive)),
+        ]),
     ];
+    if state.rotatable {
+        items.push(Sub("회전/반전", vec![
+            Cmd(Transform(Op::Rotate), "시계 방향 90° 회전", 0),
+            Cmd(Transform(Op::FlipH), "좌우 반전", 0),
+            Cmd(Transform(Op::FlipV), "상하 반전", 0),
+        ]));
+    }
+    items.extend([
+        Sub("파일", vec![
+            Cmd(CopyImage, "이미지 복사\tCtrl+C", enabled(state.image)),
+            Cmd(CopyFile, "파일 복사\tCtrl+Shift+C", enabled(state.editable)),
+            Cmd(Cut, "파일 잘라내기\tCtrl+X", enabled(state.editable)),
+            Sep,
+            Cmd(Recycle, "휴지통으로 이동\tDelete", enabled(state.editable)),
+        ]),
+        Sep,
+        Cmd(ToggleInfo, "정보 표시\tI", checked(state.info)),
+        Cmd(ToggleExif, "EXIF 정보 표시\tE", checked(state.exif)),
+        Cmd(Help, "도움말\tF1", checked(state.help)),
+        Sep,
+        Cmd(Preferences, "환경설정...", 0),
+    ]);
+    fn build(m: HMENU, items: &[Item], cmds: &mut Vec<MenuCmd>) {
+        for item in items {
+            // SAFETY: m은 살아있는 메뉴이고 하위 메뉴는 부모에 붙어 함께 해제됨
+            unsafe {
+                match item {
+                    Item::Cmd(cmd, label, flags) => {
+                        cmds.push(*cmd);
+                        AppendMenuW(m, MF_STRING | flags, cmds.len(), w(label).as_ptr())
+                    }
+                    Item::Sep => AppendMenuW(m, MF_SEPARATOR, 0, null()),
+                    Item::Sub(label, sub) => {
+                        let s = CreatePopupMenu();
+                        build(s, sub, cmds);
+                        AppendMenuW(m, MF_POPUP, s as usize, w(label).as_ptr())
+                    }
+                };
+            }
+        }
+    }
+    let mut cmds = Vec::new();
     // SAFETY: 메뉴 핸들은 이 함수 안에서 만들고 해제함
     unsafe {
         let m = CreatePopupMenu();
         if m == 0 {
             return None;
         }
-        for (i, item) in items.iter().enumerate() {
-            match item {
-                Some((_, label, flags)) => AppendMenuW(m, MF_STRING | flags, i + 1, w(label).as_ptr()),
-                None => AppendMenuW(m, MF_SEPARATOR, 0, null()),
-            };
-        }
+        build(m, &items, &mut cmds);
         let mut p = POINT { x: 0, y: 0 };
         GetCursorPos(&mut p);
         SetForegroundWindow(hwnd);
         let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd, null());
         DestroyMenu(m);
-        items.get((cmd as usize).checked_sub(1)?)?.map(|(action, _, _)| action)
+        cmds.get((cmd as usize).checked_sub(1)?).copied()
     }
 }
 
@@ -463,6 +506,9 @@ const ID_THEME_LIGHT: i32 = 914;
 const ID_THEME_DARK: i32 = 915;
 
 const ID_NEW_WINDOW: i32 = 916;
+const ID_VERSION: i32 = 920;
+const ID_REPO: i32 = 921;
+const REPO_URL: &str = "https://github.com/Ahsrada/rustimageview";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Prefs {
@@ -520,6 +566,7 @@ unsafe extern "system" fn dlg_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 CheckDlgButton(h, ID_RESET_ZOOM, if p.reset_zoom { BST_CHECKED } else { BST_UNCHECKED });
                 CheckDlgButton(h, theme_id, BST_CHECKED);
                 CheckDlgButton(h, ID_NEW_WINDOW, if p.new_window { BST_CHECKED } else { BST_UNCHECKED });
+                SetDlgItemTextW(h, ID_VERSION, w(concat!("rustimgview v", env!("CARGO_PKG_VERSION"))).as_ptr());
             }
             1
         }
@@ -551,6 +598,9 @@ unsafe extern "system" fn dlg_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 },
                 ID_ALL => set_all(&|_| true),
                 ID_NONE => set_all(&|_| false),
+                ID_REPO => unsafe {
+                    ShellExecuteW(h, w("open").as_ptr(), w(REPO_URL).as_ptr(), null(), null(), SW_SHOWNORMAL);
+                },
                 ID_DEFAULT_APPS => unsafe {
                     ShellExecuteW(h, w("open").as_ptr(), w("ms-settings:defaultapps").as_ptr(), null(), null(), SW_SHOWNORMAL);
                 },

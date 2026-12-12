@@ -20,6 +20,7 @@ pub struct Decoded {
     pub exif: Vec<String>,
     pub anim: Option<Anim>,
     pub svg: Option<Arc<resvg::usvg::Tree>>,
+    pub rotatable: bool,
 }
 
 #[derive(Clone)]
@@ -33,8 +34,12 @@ pub struct Anim {
 }
 
 pub fn decode(data: Vec<u8>, name: &str) -> Result<Decoded, String> {
+    if crate::raw::is_raw(name) {
+        return crate::raw::decode(data, name, |jpeg| decode(jpeg, "preview.jpg"));
+    }
     let ext = ext_of(name);
     let bytes = data.len() as u64;
+    let rotatable = crate::orient::editable(&data);
     let (mut anim, mut svg) = (None, None);
     let mut exif = Vec::new();
     let (w, h, px, format) = if ext == "svg" || ext == "svgz" {
@@ -56,12 +61,15 @@ pub fn decode(data: Vec<u8>, name: &str) -> Result<Decoded, String> {
         anim = a;
         out
     };
-    Ok(Decoded { w, h, pw: w, ph: h, px, bytes, format, exif, anim, svg })
+    Ok(Decoded { w, h, pw: w, ph: h, px, bytes, format, exif, anim, svg, rotatable })
 }
 
 const SCALE_MIN_PX: u64 = 8_000_000;
 
 pub fn decode_fit(data: Vec<u8>, name: &str, viewport: impl FnOnce() -> Option<(u32, u32)>) -> Result<Decoded, String> {
+    if crate::raw::is_raw(name) {
+        return crate::raw::decode(data, name, |jpeg| decode_fit(jpeg, "preview.jpg", viewport));
+    }
     let mut vp = None;
     let mut viewport = Some(viewport);
     let mut get_vp = || *vp.get_or_insert_with(|| viewport.take().and_then(|f| f()));
@@ -183,6 +191,7 @@ fn decode_jpeg_scaled(data: &[u8], head: &JpegHeader, (vw, vh): (u32, u32)) -> O
         exif: head.exif.map(|e| crate::metadata::from_tiff(e.to_vec())).unwrap_or_default(),
         anim: None,
         svg: None,
+        rotatable: crate::orient::editable(data),
     })
 }
 

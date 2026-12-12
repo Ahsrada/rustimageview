@@ -10,6 +10,9 @@ pub const IMAGE_EXTS: &[&str] = &[
     "ico", "tga", "dds", "exr", "hdr", "pnm", "pbm", "pgm", "ppm", "pam", "qoi", "ff",
     "farbfeld", "svg", "svgz", "jxl", "avif", "heic", "heif",
 ];
+pub const RAW_EXTS: &[&str] = &[
+    "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "rwl", "pef", "srw", "3fr", "erf", "iiq",
+];
 pub const ARCHIVE_EXTS: &[&str] = &["zip", "cbz", "7z", "cb7", "tar", "cbt"];
 
 #[cfg(any(windows, test))]
@@ -34,6 +37,7 @@ pub const ASSOC_GROUPS: &[(&str, &[&str])] = &[
     ("CB7", &["cb7"]),
     ("CBT", &["cbt"]),
     ("HEIC", &["heic", "heif"]),
+    ("RAW", RAW_EXTS),
 ];
 
 pub fn ext_of(name: &str) -> String {
@@ -45,7 +49,8 @@ pub fn ext_of(name: &str) -> String {
 }
 
 pub fn is_image(name: &str) -> bool {
-    IMAGE_EXTS.contains(&ext_of(name).as_str())
+    let ext = ext_of(name);
+    IMAGE_EXTS.contains(&ext.as_str()) || RAW_EXTS.contains(&ext.as_str())
 }
 
 pub fn is_archive(name: &str) -> bool {
@@ -574,7 +579,7 @@ mod tests {
         let rc = include_str!("../assets/rustimgview.rc");
         for (i, (label, exts)) in ASSOC_GROUPS.iter().enumerate() {
             for e in *exts {
-                assert!(IMAGE_EXTS.contains(e) || ARCHIVE_EXTS.contains(e), "{e}");
+                assert!(IMAGE_EXTS.contains(e) || RAW_EXTS.contains(e) || ARCHIVE_EXTS.contains(e), "{e}");
             }
             let line = rc.lines().find(|l| l.contains(&format!(", {},", 1000 + i))).expect(label);
             assert!(line.contains(&format!("\"{label} (")), "{line}");

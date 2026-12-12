@@ -9,6 +9,8 @@ mod decode;
 mod font;
 mod heic;
 mod metadata;
+mod orient;
+mod raw;
 mod settings;
 mod source;
 #[cfg(windows)]

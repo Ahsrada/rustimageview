@@ -8,7 +8,7 @@ PURPLE = ("#a78bfa", "#6d28d9", "#3b0764")
 RUST = "#f74c00"
 
 IMAGE_EXTS = ["jpg", "png", "gif", "webp", "avif", "jxl", "bmp", "tiff", "ico", "tga",
-              "dds", "exr", "hdr", "pnm", "qoi", "svg", "heic"]
+              "dds", "exr", "hdr", "pnm", "qoi", "svg", "heic", "raw"]
 ARCHIVE_EXTS = ["cbz", "cb7", "cbt"]
 
 def app_svg(text: bool) -> str:

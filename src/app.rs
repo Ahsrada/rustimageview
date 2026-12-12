@@ -1044,6 +1044,15 @@ impl App {
         self.redraw();
     }
 
+    fn transform(&mut self, op: crate::orient::Op) {
+        let Some(path) = self.active_file() else { return };
+        match crate::orient::save(&path, op) {
+            Ok(()) => self.reload_source(self.cur),
+            Err(e) => self.status = Some(format!("{}: {e}", path.display())),
+        }
+        self.redraw();
+    }
+
     pub fn menu_state(&self) -> win::MenuState {
         win::MenuState {
             zoom: self.zoom_anim.as_ref().map_or(self.zoom, |z| z.end_mode),
@@ -1056,6 +1065,7 @@ impl App {
             editable: self.active_file().is_some(),
             multiple: self.src.len() > 1,
             archive: self.src.kind != source::Kind::Dir,
+            rotatable: self.active_file().is_some() && self.active_image().is_some_and(|d| d.rotatable),
         }
     }
 
@@ -1078,6 +1088,7 @@ impl App {
             Cut => self.copy_file(self.hwnd, true),
             Recycle => return Some(WinAction::Delete { permanent: false }),
             Preferences => return Some(WinAction::Preferences),
+            Transform(op) => self.transform(op),
         }
         None
     }

@@ -10,7 +10,7 @@ rustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 2. **적은 메모리**: 필요한 것만 메모리에 둠.
 3. **압축파일 안 이미지 보기**: 만화책 뷰어처럼 zip/cbz, 7z/cb7, tar/cbt를 풀지 않고 바로 봄.
 
-기능은 일부러 단순하게 유지함. 편집, 썸네일 그리드, 라이브러리 관리 같은 기능은 넣지 않음.
+기능은 일부러 단순하게 유지함. 편집, 썸네일 그리드, 라이브러리 관리 같은 기능은 넣지 않음 (예외: EXIF 방향값만 바꾸는 무손실 회전/반전).
 
 ## 반드시 지킬 조건
 
@@ -37,7 +37,9 @@ rustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 | `src/decode.rs` | 바이트 → 화면 픽셀(`u32` 0x00RRGGBB) 디코딩, 애니메이션 판별/프레임 순회, 큰 이미지 맞춤용 축소(`decode_fit`) |
 | `src/avif.rs` | AVIF: avif-parse(컨테이너) + rav1d(AV1, asm 없이 순수 Rust) + YUV→RGB |
 | `src/heic.rs` | HEIC/HEIF: heifer(HEVC 디코더 포함, 순수 Rust)로 기본 아이템을 sRGB RGBA로 받아 배경 합성 |
-| `src/win.rs` | Windows 전용: 우클릭 메뉴(TrackPopupMenu), 클립보드/휴지통, 환경설정 대화상자(rc의 DIALOG 100)와 파일 연결 레지스트리(HKCU). windows-sys 0.52 |
+| `src/orient.rs` | EXIF 방향값 회전/반전 계산(D4 행렬)과 저장: JPEG·TIFF·TIFF 기반 RAW·RAF·CR3 |
+| `src/raw.rs` | RAW 내장 JPEG 미리보기 추출 (TIFF IFD·SubIFD, RAF 헤더, CR3 trak) |
+| `src/win.rs` | Windows 전용: 우클릭 메뉴(TrackPopupMenu, 보기/이동/회전·반전/파일 하위 메뉴), 클립보드/휴지통, 환경설정 대화상자(rc의 DIALOG 100)와 파일 연결 레지스트리(HKCU). windows-sys 0.52 |
 | `src/settings.rs` | exe 옆 `settings.json` 읽기/쓰기 (숫자 값만 읽는 최소 파서, serde 없음). 마지막 그림 영역 크기(`view_width/height`, 물리 픽셀)도 저장 |
 | `src/font.rs` | Windows 전용 오버레이 글자 렌더링 (ab_glyph, 시스템 폰트 지연 로드) |
 
@@ -58,6 +60,8 @@ rustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 - **크기 한도**: 헤더에 적힌 크기로 거대한 메모리를 잡다 죽지 않도록 JXL/AVIF/HEIC는 `decode::MAX_PIXELS`(128M 픽셀), tar는 항목 범위를 파일 크기와 비교, zip/7z 항목은 적힌 크기와 실제로 풀린 양 모두 1GiB(`source::MAX_ENTRY`)까지 (압축 폭탄 방지). JPEG은 `into_decoder` 경로가 출력 크기 검사를 안 거쳐서 `MAX_PIXELS`와 출력 512MiB를 직접 검사함 (jpeg-decoder 내부 버퍼도 512MiB). 그 밖의 일반 포맷은 image 크레이트 기본 한도(512MB).
 - **JXL**: EXIF를 읽은 뒤 렌더하고, 렌더 직후 `JxlImage`를 drop한 다음 u8 출력을 한 행씩 받아 `u32`로 변환함 (전체 u8 버퍼를 만들지 않음). 4MP 이상 단일 프레임 VarDCT(그룹 6줄 이상, 업샘플링 없음)는 `set_image_region`으로 가로 2등분해 렌더하며, 경계를 그룹 안쪽(16px 여유)에 둬 EPF/Gabor 패딩이 인접 그룹 1줄만 겹치게 함.
 - **AVIF**: rav1d `n_threads = min(4, 코어 수)`, `max_frame_delay = 1`. 알파 없는 4:2:0(identity 제외)은 전용 경로가 출력 `Vec<u32>`를 직접 채우고, 2행마다 색차를 한 번 계산하며, 100만 픽셀 이상이면 `thread::scope`로 2스레드 처리. 연산 순서를 일반 경로와 같게 둬서 출력이 비트 단위로 같음 (정수 근사 변환은 쓰지 않음).
+- **RAW**: 현상하지 않고 내장 JPEG 중 가장 큰 것(SOF0~2, 8비트만, 무손실 JPEG 제외)을 꺼내 일반 JPEG 경로(`decode_fit` 포함)로 보냄. TIFF 기반(CR2/NEF/ARW/DNG/ORF/RW2 등)은 IFD 체인과 SubIFD의 `JPEGInterchangeFormat`, 압축 6/7 단일 스트립, RW2 `0x2E`를 후보로 봄. CR3는 moov의 각 trak `stsz`/`co64`·`stco`, RAF는 헤더 84/88 오프셋. 방향은 RAW IFD0(CR3는 `CMT1`) 값을 미리보기 JPEG의 EXIF에 써넣어 적용함 (RAF는 미리보기 자체 EXIF). Loader가 파일 전체를 읽으므로 디코딩 중에는 RAW 파일 크기만큼 메모리를 잠깐 씀.
+- **회전/반전 저장** (`orient::save`): 메뉴는 폴더 안 파일(`active_file`)이고 `Decoded.rotatable`(디코딩 때 `orient::editable`)일 때만 보임. 방향 태그가 이미 있으면 그 2바이트만 제자리에 씀 (앞 1MiB만 읽어 위치를 찾고, 못 찾으면 전체를 읽음). 태그가 없는 JPEG은 EXIF IFD0을 TIFF 블록 끝에 새로 만들어 붙이거나(기존 오프셋 유지) APP1을 새로 넣어 `<이름>.rotating` 임시 파일에 쓴 뒤 rename함. 태그 없는 TIFF/RAW는 지원 안 함. 저장 후 `reload_source`로 다시 읽음.
 - **HEIC** (heifer 1.3.0 고정, `features = ["heic"]`): 기본 아이템만, 그리드·irot/imir·알파·ICC→sRGB는 heifer가 처리. 1MP 이상 8비트 무알파 HEVC 그리드는 타일 행 경계 수평 밴드로 `decode_region_srgb_rgba8`를 병렬 호출해(워커 수 ≤ min(8, 코어 수), 임시 버퍼 예산 128MiB) 단일 스레드 ICC 색변환과 이중 버퍼 피크를 줄임. 나머지(비그리드·알파·10/12비트·HDR)는 `min(4, 코어 수)` 전체 디코딩. 방향은 irot/imir만 적용하고 EXIF Orientation은 표시만 함. 판별은 확장자 또는 ftyp 브랜드(heic/heix/heim/heis/hevc/hevx/hevm/hevs, mif1 단독은 AVIF일 수 있어 제외). 확장자만 heic이고 ftyp가 아니면 일반 경로로 감. HEVC 특허는 개인용 소규모 배포라 감수하기로 결정함 (소스 라이선스와 별개).
 - **폰트**: Windows 시스템 폰트를 mmap으로 열어 씀 (CJK 폰트 ~20MB를 통째로 읽지 않음).
 - **SVG**: `Decoded.svg`에 벡터 트리를 두고, 기본은 적힌 크기(긴 변 최대 4096) 한 장만 그림. 배율이 바뀌면 리사이즈 대신 그 크기로 다시 그려 캐시 (전환 중엔 기본 렌더를 nearest). 1600만 픽셀 초과 배율은 화면에 보이는 영역만 그때그때 벡터로 그림 (`render_svg_region`).
@@ -68,7 +72,7 @@ rustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 ## 아이콘
 
 - `assets/icons/gen.py`가 SVG를 만들고 rsvg-convert로 PNG를 뽑아 PNG 기반 ICO를 직접 씀 (BMP ICO는 개당 ~370KB라 exe가 7MB 커짐). 결과물(`assets/icons/out/`)은 커밋되어 있어 빌드에 rsvg가 필요 없음.
-- `build.rs` + `assets/rustimgview.rc`(embed-resource, 빌드 전용)로 Windows exe에만 포함. 1 = 앱 아이콘, 2부터 포맷 아이콘 = `source::ASSOC_GROUPS` 순서 (파일 연결의 DefaultIcon이 `exe,-<ID>`로 참조). 새 형식은 `ASSOC_GROUPS`·rc 맨 뒤에만 추가함 (중간에 넣으면 이미 등록된 연결의 아이콘이 밀림, HEIC도 그래서 CBT 뒤). rc에는 환경설정 대화상자(100)도 있음, 체크박스 ID 1000+i도 같은 순서 → `assoc_groups_match_rc` 테스트가 확인.
+- `build.rs` + `assets/rustimgview.rc`(embed-resource, 빌드 전용)로 Windows exe에만 포함. 1 = 앱 아이콘, 2부터 포맷 아이콘 = `source::ASSOC_GROUPS` 순서 (파일 연결의 DefaultIcon이 `exe,-<ID>`로 참조). 새 형식은 `ASSOC_GROUPS`·rc 맨 뒤에만 추가함 (중간에 넣으면 이미 등록된 연결의 아이콘이 밀림, HEIC·RAW도 그래서 CBT 뒤). rc에는 환경설정 대화상자(100)도 있음, 체크박스 ID 1000+i도 같은 순서 → `assoc_groups_match_rc` 테스트가 확인.
 - 디자인: 앱 = 보라 그라데이션 + 사진 프레임(Rust 주황 해) + `R'Img`, 16~32px는 글자 없는 버전. 포맷 = 직사각형 프레임 안 확장자명, 만화 압축파일(cbz/cb7/cbt)은 Rust 주황.
 
 ## 빌드 / 확인
@@ -95,5 +99,6 @@ Rust는 mise로 관리함 (`mise.toml`). 성능 관련 변경 후에는 실제 �
 - HEIC: 48MP 그리드는 수평 밴드 분할로 피크가 Linux ~266MiB(기존 ~390MiB)로 줄었으나, 비그리드·알파·10/12비트는 heifer RGBA 출력과 `Vec<u32>`가 잠시 공존함. 애니메이션/시퀀스 HEIC는 첫 기본 이미지만.
 - 큰 이미지 확대: 축소본에서 확대하면 원본을 처음부터 다시 디코딩하므로 선명해질 때까지 지연이 있음 (그 사이 축소본 nearest). 원본 승격 중 이웃 디코딩이 진행 중이면 그것이 끝난 뒤 시작함. progressive JPEG과 비-JPEG은 디코딩 단계 축소가 아니라 디코딩 후 리사이즈로 캐시 메모리만 줄임.
 - RAR/CBR: 순수 Rust 구현이 없어서 미지원.
+- RAW: 내장 미리보기만 보여줌 (화질과 해상도는 기종 따라 다름). ORF·PEF·SRW·3FR·ERF·IIQ·NRW 등은 실제 파일로 확인 안 함.
 - 7z 솔리드에서 뒤로 넘기면 블록을 처음부터 다시 풂 (앞으로 넘기기에 최적화됨).
 - 애니메이션은 매 루프마다 다시 디코딩함 (메모리 대신 CPU 사용).
