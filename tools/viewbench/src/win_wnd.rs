@@ -61,8 +61,6 @@ unsafe extern "system" fn enum_find_main(hwnd: HWND, lparam: LPARAM) -> BOOL {
     BOOL::from(false)
 }
 
-/// Find the main visible top-level viewer window, skipping hidden 0x0 or transparent
-/// windows (e.g. the fullscreen curtain), tool windows, and owned popups.
 pub fn find_main_window(pids: &[u32]) -> Option<HWND> {
     if pids.is_empty() {
         return None;
@@ -131,7 +129,6 @@ pub fn get_window_rect(hwnd: HWND) -> Option<Rect> {
     if rect.is_empty() { None } else { Some(rect) }
 }
 
-/// Client area in physical screen coordinates.
 pub fn get_client_rect_screen(hwnd: HWND) -> Option<Rect> {
     let mut r = RECT::default();
     unsafe {
@@ -148,7 +145,6 @@ pub fn get_client_rect_screen(hwnd: HWND) -> Option<Rect> {
     if rect.is_empty() { None } else { Some(rect) }
 }
 
-/// Only used during warmup (run 0) so the viewer saves this position/size on WM_CLOSE.
 pub fn place_window(hwnd: HWND, x: i32, y: i32, w: i32, h: i32) {
     unsafe {
         if IsZoomed(hwnd).as_bool() {
@@ -159,9 +155,6 @@ pub fn place_window(hwnd: HWND, x: i32, y: i32, w: i32, h: i32) {
     }
 }
 
-/// Bring the viewer window to foreground without ever synthesizing Alt keys.
-/// 1. AttachThreadInput + BringWindowToTop + SetForegroundWindow (+ SetFocus)
-/// 2. Fallback: click the title bar via SendInput (spaced >= 700ms to avoid double-click maximize).
 pub fn focus_window(hwnd: HWND, last_click: &mut Option<Instant>) -> bool {
     unsafe {
         if GetForegroundWindow() == hwnd {
@@ -201,7 +194,6 @@ pub fn focus_window(hwnd: HWND, last_click: &mut Option<Instant>) -> bool {
         return true;
     }
 
-    // Fallback: click title bar center. Keep >= 700ms gap to prevent double-click maximize.
     if let Some(prev) = *last_click {
         let elapsed = prev.elapsed();
         if elapsed < Duration::from_millis(700) {
@@ -253,7 +245,6 @@ pub fn focus_window(hwnd: HWND, last_click: &mut Option<Instant>) -> bool {
     unsafe { GetForegroundWindow() == hwnd }
 }
 
-/// Send Right Arrow key press/release via SendInput and return QPC captured right before SendInput.
 pub fn send_right_arrow() -> Result<i64, String> {
     let inputs = [
         INPUT {

@@ -1,5 +1,3 @@
-//! 이미지 소스: 폴더 또는 압축파일(zip/cbz, 7z/cb7, tar/cbt) 내부 이미지 목록.
-
 use std::cmp::Ordering;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read};
@@ -14,8 +12,6 @@ pub const IMAGE_EXTS: &[&str] = &[
 ];
 pub const ARCHIVE_EXTS: &[&str] = &["zip", "cbz", "7z", "cb7", "tar", "cbt"];
 
-/// 환경설정의 파일 연결 묶음 (표시 이름, 확장자들). 순서 = assets/rustimgview.rc의
-/// 포맷 아이콘 ID(2부터)이자 환경설정 대화상자 체크박스 ID(1000부터). 일반 압축파일(zip/7z/tar)은 제외.
 #[cfg(any(windows, test))]
 pub const ASSOC_GROUPS: &[(&str, &[&str])] = &[
     ("JPEG", &["jpg", "jpeg", "jpe", "jfif"]),
@@ -37,7 +33,6 @@ pub const ASSOC_GROUPS: &[(&str, &[&str])] = &[
     ("CBZ", &["cbz"]),
     ("CB7", &["cb7"]),
     ("CBT", &["cbt"]),
-    // 맨 뒤에 둠: 순서가 아이콘 리소스 ID라 중간에 넣으면 기존 연결의 아이콘이 밀림
     ("HEIC", &["heic", "heif"]),
 ];
 
@@ -68,9 +63,7 @@ pub enum Kind {
 #[derive(Clone)]
 pub struct Entry {
     pub name: String,
-    /// zip: 항목 인덱스 (이름 인코딩이 깨져도 정확히 찾기 위함), 7z: 파일 인덱스
     pub index: usize,
-    /// tar: 데이터 시작 위치와 크기 (매번 처음부터 훑지 않고 바로 읽기 위함)
     pub offset: u64,
     pub size: u64,
 }
@@ -84,19 +77,16 @@ impl Entry {
 #[derive(Clone)]
 pub struct Source {
     pub kind: Kind,
-    /// 폴더 경로 또는 압축파일 경로
     pub path: PathBuf,
     pub entries: Vec<Entry>,
 }
 
 impl Source {
-    /// 경로를 열고 (소스, 시작 인덱스) 반환.
     pub fn open(path: &Path) -> io::Result<(Source, usize)> {
         let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         if path.is_dir() {
             let entries = list_dir(&path, is_image)?;
             if entries.is_empty() {
-                // 이미지가 없고 압축파일만 있으면 첫 압축파일을 연다
                 if let Some(first) = list_dir(&path, is_archive)?.first() {
                     return Source::open(&path.join(&first.name));
                 }
@@ -118,7 +108,6 @@ impl Source {
         let start = match entries.iter().position(|e| e.name == name) {
             Some(i) => i,
             None => {
-                // 확장자가 목록에 없어도 직접 연 파일은 보여준다
                 entries.insert(0, Entry::named(name));
                 0
             }
@@ -157,7 +146,6 @@ impl Source {
         }
     }
 
-    /// 같은 폴더의 이전/다음 압축파일 (압축파일을 보고 있을 때만)
     #[cfg(windows)]
     pub fn sibling_archive(&self, delta: isize) -> Option<PathBuf> {
         if self.kind == Kind::Dir {
@@ -184,13 +172,11 @@ fn list_dir(dir: &Path, filter: fn(&str) -> bool) -> io::Result<Vec<Entry>> {
 }
 
 fn list_archive(path: &Path, kind: Kind) -> io::Result<Vec<Entry>> {
-    // (항목, 이미 확정된 이름 또는 인코딩 추정이 필요한 raw 바이트)
     let mut raw: Vec<(Entry, Result<String, Vec<u8>>)> = Vec::new();
     match kind {
         Kind::Zip => {
             let z = zip::ZipArchive::new(BufReader::new(File::open(path)?)).map_err(io::Error::other)?;
             for i in 0..z.len() {
-                // 중앙 디렉터리에 반영된 유니코드 이름을 사용하고 로컬 헤더는 읽을 때 연다.
                 let f = z.by_index_data(i).map_err(io::Error::other)?;
                 if f.is_dir() {
                     continue;
@@ -198,7 +184,6 @@ fn list_archive(path: &Path, kind: Kind) -> io::Result<Vec<Entry>> {
                 let bytes = f.name_raw();
                 let name = match (std::str::from_utf8(bytes), f.name()) {
                     (Ok(s), _) => Ok(s.to_string()),
-                    // UTF-8 플래그 없는 이름을 zip이 CP437로 해석한 경우(1바이트=1글자) → 직접 추정
                     (Err(_), Ok(n)) if n.chars().count() != bytes.len() => Ok(n.into_owned()),
                     _ => Err(bytes.to_vec()),
                 };
@@ -206,7 +191,6 @@ fn list_archive(path: &Path, kind: Kind) -> io::Result<Vec<Entry>> {
             }
         }
         Kind::SevenZ => {
-            // 7z 이름은 UTF-16이라 인코딩 문제 없음
             let a = sevenz_rust2::Archive::open(path).map_err(io::Error::other)?;
             for (i, f) in a.files.iter().enumerate() {
                 if !f.is_directory() && f.has_stream() {
@@ -225,7 +209,6 @@ fn list_archive(path: &Path, kind: Kind) -> io::Result<Vec<Entry>> {
                 }
                 let offset = e.raw_file_position();
                 let size = e.size();
-                // Seek can succeed past EOF, including when only the padding is truncated.
                 let padded_size = size.checked_next_multiple_of(512)
                     .ok_or_else(|| io::Error::other("tar entry size overflow"))?;
                 check_tar_range(offset, padded_size, archive_size)?;
@@ -236,7 +219,6 @@ fn list_archive(path: &Path, kind: Kind) -> io::Result<Vec<Entry>> {
         }
         Kind::Dir => unreachable!(),
     }
-    // UTF-8이 아닌 이름들을 모아 한 번에 인코딩 추정 (CP949, Shift_JIS, GBK 등)
     let mut detector = chardetng::EncodingDetector::new();
     for name in raw.iter().filter_map(|(_, name)| name.as_ref().err()) {
         detector.feed(name, false);
@@ -269,7 +251,6 @@ fn check_tar_range(offset: u64, size: u64, archive_size: u64) -> io::Result<()> 
     }
 }
 
-/// 압축파일 내부 경로 정렬: 폴더 단위로 자연 정렬, 같은 단계에서는 파일이 하위 폴더보다 먼저
 pub fn path_cmp(a: &str, b: &str) -> Ordering {
     let mut x = a.split(['/', '\\']).filter(|s| !s.is_empty()).peekable();
     let mut y = b.split(['/', '\\']).filter(|s| !s.is_empty()).peekable();
@@ -292,23 +273,18 @@ pub fn path_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// 로더 스레드에서 사용하는 리더. 압축파일 핸들을 열어둔 채 재사용한다.
 pub struct Reader<'a> {
     src: &'a Source,
     file: Option<File>,
     zip: Option<zip::ZipArchive<BufReader<File>>>,
     sz: Option<Arc<sevenz_rust2::Archive>>,
     sz_cursor: Option<SzCursor>,
-    /// 7z 파일 인덱스 → 정렬된 목록에서의 위치
     sz_pos: std::collections::HashMap<usize, usize>,
-    /// 커서가 지나가며 버릴 뻔한 "곧 볼 장"들 (정렬 위치 → 압축 해제된 바이트)
     sz_cache: std::collections::HashMap<usize, Vec<u8>>,
 }
 
-/// 7z 앞쪽 보관: 정렬 순서로 다음 몇 장까지, 최대 몇 바이트까지
 const SZ_AHEAD: usize = 24;
 const SZ_CACHE_MAX: usize = 32 << 20;
-/// 압축파일 항목 하나의 최대 크기. 적힌 크기를 믿지 않고 실제로 풀린 양으로도 끊음 (압축 폭탄 방지)
 const MAX_ENTRY: u64 = 1 << 30;
 
 fn read_limited(r: &mut dyn Read, size: u64, limit: u64) -> io::Result<Vec<u8>> {
@@ -368,10 +344,6 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// 7z: 블록(솔리드 묶음) 단위로 이어서 푸는 커서를 유지한다.
-    /// 순서대로 넘기면 앞부분을 다시 풀지 않아서 솔리드 압축도 빠르다.
-    /// 압축파일 안 저장 순서가 정렬 순서와 다르면(역순 등), 지나가는 항목 중
-    /// 곧 볼 장만 제한된 크기로 보관해서 블록을 처음부터 다시 푸는 횟수를 줄인다.
     fn read_7z(&mut self, idx: usize, e: &Entry) -> io::Result<Vec<u8>> {
         if self.sz.is_none() {
             let a = sevenz_rust2::Archive::open(&self.src.path).map_err(io::Error::other)?;
@@ -421,7 +393,6 @@ struct SzCursor {
 
 impl SzCursor {
     fn start(path: PathBuf, archive: Arc<sevenz_rust2::Archive>, block: usize) -> Self {
-        // 크기 0 채널: 요청한 만큼만 풀고 대기 (미리 풀어둔 1개 외엔 메모리 안 씀)
         let (tx, rx) = mpsc::sync_channel(0);
         let first = archive.stream_map.block_first_file_index[block];
         thread::spawn(move || {
@@ -442,7 +413,6 @@ impl SzCursor {
                     return Ok(true);
                 }
                 let res = read_limited(r, entry.size, MAX_ENTRY);
-                // 받는 쪽이 사라졌으면(다른 블록으로 이동) 중단. 한도를 넘는 항목이면 나머지를 풀어 버리지 않고 블록 중단
                 Ok(tx.send((i, res)).is_ok() && entry.size <= MAX_ENTRY)
             });
             if let Err(e) = res {
@@ -453,7 +423,6 @@ impl SzCursor {
     }
 }
 
-/// 자연 정렬: "2.jpg" < "10.jpg", 대소문자 무시
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (mut x, mut y) = (a, b);
     loop {
@@ -490,7 +459,6 @@ mod tests {
     fn read_limited_rejects_oversized_entries() {
         use super::read_limited;
         assert!(read_limited(&mut std::io::empty(), 5, 4).is_err());
-        // 적힌 크기는 작아도 실제로 한도를 넘게 풀리면 거부
         assert!(read_limited(&mut &b"abcde"[..], 1, 4).is_err());
         assert_eq!(read_limited(&mut &b"abcd"[..], 4, 4).unwrap(), b"abcd");
     }
@@ -504,13 +472,11 @@ mod tests {
         assert_eq!(v, ["1.jpg", "002.jpg", "2.jpg", "10.jpg", "a.jpg", "B.jpg"]);
     }
 
-    /// 목록 이름/순서와, 각 항목을 저장 순서와 다른 순서로 읽어도 내용이 맞는지
     #[test]
     fn archives() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let cases: [(&str, &[(&str, &str)]); 3] = [
             ("cp949.zip", &[("만화_01.jpg", "kr1"), ("만화_02.jpg", "kr2"), ("만화_10.jpg", "kr10")]),
-            // 7z는 ch10, cover, readme, ch2 순으로 저장 → 정렬 순서와 달라 커서 재시작/보관 경로를 탐
             ("rev.7z", &[("cover.jpg", "cover"), ("ch2/1.jpg", "c2"), ("ch10/1.jpg", "c10")]),
             ("nest.tar", &[("cover.jpg", "cover"), ("ch2/1.jpg", "c2"), ("ch10/1.jpg", "c10")]),
         ];
@@ -526,7 +492,6 @@ mod tests {
         }
     }
 
-    /// 각 테스트의 임시 압축파일은 읽기 핸들이 닫힌 뒤 삭제한다.
     fn with_archive(name: &str, contents: &[u8], test: impl FnOnce(&Path)) {
         let dir = std::env::temp_dir().join(format!("rustimgview-{}-{name}", std::process::id()));
         fs::create_dir(&dir).unwrap();
@@ -571,8 +536,8 @@ mod tests {
         zip.start_file("01.jpg", stored).unwrap();
         zip.write_all(b"broken").unwrap();
 
-        let mut unicode = vec![1]; // Info-ZIP Unicode Path version
-        unicode.extend_from_slice(&0x60bc30ecu32.to_le_bytes()); // CRC-32 of cafe.jpg
+        let mut unicode = vec![1];
+        unicode.extend_from_slice(&0x60bc30ecu32.to_le_bytes());
         unicode.extend_from_slice("café.jpg".as_bytes());
         let mut options = stored.large_file(true).into_full_options();
         options.add_extra_field(0x7075, unicode, false).unwrap();
@@ -580,7 +545,7 @@ mod tests {
         zip.write_all(b"usable").unwrap();
 
         let mut archive = zip.finish().unwrap().into_inner();
-        archive[0] = 0; // first local header signature, with central directory intact
+        archive[0] = 0;
         with_archive("broken-local.zip", &archive, |path| {
             let (src, _) = Source::open(path).unwrap();
             assert_eq!(src.len(), 2);
@@ -604,7 +569,6 @@ mod tests {
         assert!((1..=4).all(|i| src.entry_path(i).is_none()));
     }
 
-    /// 연결 묶음의 확장자는 모두 지원 확장자이고, rc 대화상자 체크박스 순서와 일치해야 함
     #[test]
     fn assoc_groups_match_rc() {
         let rc = include_str!("../assets/rustimgview.rc");

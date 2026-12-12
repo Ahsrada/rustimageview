@@ -1,5 +1,3 @@
-//! AVIF 디코딩: avif-parse(컨테이너) + rav1d(dav1d의 순수 Rust 포팅, asm 없이) + YUV→RGB 변환.
-
 use std::io::Cursor;
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
@@ -34,7 +32,6 @@ pub fn decode(data: &[u8]) -> Result<Out, String> {
     Ok((w as u32, h as u32, px, "AVIF".into()))
 }
 
-/// 디코딩된 AV1 프레임 (drop 시 참조 해제)
 struct Pic(Dav1dPicture);
 
 impl Drop for Pic {
@@ -104,7 +101,6 @@ impl Pic {
         self.0.p.bpc > 8
     }
 
-    /// plane(0=Y,1=U,2=V)의 한 행 (len: 그 plane의 실제 폭)
     fn row(&self, plane: usize, y: usize, len: usize) -> Samples<'_> {
         let stride = self.0.stride[(plane > 0) as usize];
         let base = self.0.data[plane].map(|p| p.as_ptr() as *const u8).unwrap_or(std::ptr::null());
@@ -119,7 +115,6 @@ impl Pic {
         }
     }
 
-    /// Borrow a whole plane so conversion workers can read its rows independently.
     fn planes420(&self) -> [Samples<'_>; 3] {
         let (w, h) = (self.w(), self.h());
         std::array::from_fn(|plane| {
@@ -177,11 +172,10 @@ fn to_rgb(c: &Pic, alpha: Option<&Pic>, premul: bool, threads: usize) -> Vec<u32
     let (kr, kb) = match mtrx {
         m if m == DAV1D_MC_BT709 => (0.2126, 0.0722),
         m if m == DAV1D_MC_BT2020_NCL => (0.2627, 0.0593),
-        _ => (0.299, 0.114), // BT.601 (미지정 포함)
+        _ => (0.299, 0.114),
     };
     let identity = mtrx == DAV1D_MC_IDENTITY;
     let kg = 1.0 - kr - kb;
-    // 정규화 (limited range: Y 16~235, C 16~240 @8bit)
     let (yoff, yscale, cscale) = if full {
         (0.0, 1.0 / max, 1.0 / max)
     } else {
@@ -199,7 +193,6 @@ fn to_rgb(c: &Pic, alpha: Option<&Pic>, premul: bool, threads: usize) -> Vec<u32
             let yv = ((luma - yoff) * yscale).clamp(0.0, 1.0);
             let r = yv + dr;
             let b = yv + db;
-            // Keep the generic path's operations and rounding order.
             let g = (yv - kr * r - kb * b) / kg;
             let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
             ch(r) << 16 | ch(g) << 8 | ch(b)
@@ -230,7 +223,6 @@ fn to_rgb(c: &Pic, alpha: Option<&Pic>, premul: bool, threads: usize) -> Vec<u32
                 (Some(u), Some(v)) => {
                     let (cu, cv) = (u.get(x >> sx), v.get(x >> sx));
                     if identity {
-                        // GBR: Y=G, U=B, V=R
                         (cv / max, yv, cu / max)
                     } else {
                         let pb = (cu - half) * cscale;
@@ -298,7 +290,6 @@ fn rgb420<P: Copy + Into<f32> + Sync>(
     };
     let mut output = vec![0; w * h];
     if threads > 1 && output.len() >= 1_048_576 && h > 2 {
-        // Split on a 2-row boundary so a chroma sample is computed once.
         let band = h.div_ceil(4) * 2;
         let (first, second) = output.split_at_mut(w * band);
         thread::scope(|scope| {

@@ -1,5 +1,3 @@
-//! 바이트 → 화면용 픽셀(0x00RRGGBB, 배경과 알파 합성 완료) 디코딩.
-
 use std::io::Cursor;
 use std::sync::Arc;
 #[cfg(windows)]
@@ -12,20 +10,15 @@ use crate::source::ext_of;
 pub const BG: u32 = 0x181818;
 
 pub struct Decoded {
-    /// 원본 크기 (방향 보정 후). 배율·정보 표시 기준
     pub w: u32,
     pub h: u32,
-    /// px 버퍼 크기. 큰 이미지의 맞춤용 축소본이면 w/h보다 작음
     pub pw: u32,
     pub ph: u32,
-    /// 첫 프레임 (정지 이미지는 이것뿐)
     pub px: Vec<u32>,
     pub bytes: u64,
     pub format: String,
     pub exif: Vec<String>,
-    /// 애니메이션이면 원본(압축된) 바이트만 보관. 프레임은 재생하면서 한 장씩 디코딩한다.
     pub anim: Option<Anim>,
-    /// SVG면 벡터 트리 보관 → 배율이 바뀌면 그 크기로 다시 그림 (확대해도 선명)
     pub svg: Option<Arc<resvg::usvg::Tree>>,
 }
 
@@ -55,9 +48,7 @@ pub fn decode(data: Vec<u8>, name: &str) -> Result<Decoded, String> {
         exif = crate::metadata::from_container(&data);
         out
     } else if is_heic(&data) || (matches!(ext.as_str(), "heic" | "heif") && data.get(4..8) == Some(b"ftyp")) {
-        // 확장자만 heic이고 내용이 JPEG/PNG인 파일은 아래 일반 경로로
         let out = crate::heic::decode(&data)?;
-        // 방향은 heifer가 irot/imir로 이미 적용함 (EXIF Orientation은 표시만)
         exif = crate::metadata::from_container(&data);
         out
     } else {
@@ -68,12 +59,8 @@ pub fn decode(data: Vec<u8>, name: &str) -> Result<Decoded, String> {
     Ok(Decoded { w, h, pw: w, ph: h, px, bytes, format, exif, anim, svg })
 }
 
-/// 축소 디코딩을 시도할 최소 원본 크기
 const SCALE_MIN_PX: u64 = 8_000_000;
 
-/// 맞춤 보기용: 8MP 이상 baseline JPEG은 창(vw×vh)을 채우는 가장 작은 1/2~1/8 축소본만 디코딩,
-/// 그 외 큰 정지 이미지(비-JPEG·progressive JPEG 등)는 디코딩 후 창 맞춤 크기로 줄여 원본 버퍼를 버림.
-/// viewport는 축소 대상일 때만 호출
 pub fn decode_fit(data: Vec<u8>, name: &str, viewport: impl FnOnce() -> Option<(u32, u32)>) -> Result<Decoded, String> {
     let mut vp = None;
     let mut viewport = Some(viewport);
@@ -92,16 +79,13 @@ pub fn decode_fit(data: Vec<u8>, name: &str, viewport: impl FnOnce() -> Option<(
     Ok(d)
 }
 
-/// 큰 정지 이미지의 캐시 메모리 절감: 창 맞춤 크기로 줄여 버퍼만 교체하고 원본은 즉시 해제
 fn shrink_to_fit(d: &mut Decoded, (vw, vh): (u32, u32)) {
     if vw == 0 || vh == 0 {
         return;
     }
     let s = (vw as f64 / d.w as f64).min(vh as f64 / d.h as f64).min(1.0);
-    // 맞춤 보기에서 원본 재요청이 바로 걸리지 않도록 올림해 맞춤 배율 이상을 보장
     let tw = ((d.w as f64 * s).ceil() as u32).max(1);
     let th = ((d.h as f64 * s).ceil() as u32).max(1);
-    // 픽셀 수가 절반 이하로 줄어들 때만 축소해 불필요한 리사이즈·재디코딩 방지
     if tw >= d.w || th >= d.h || tw as u64 * th as u64 * 2 > d.w as u64 * d.h as u64 {
         return;
     }
@@ -134,8 +118,6 @@ struct JpegHeader<'a> {
     exif: Option<&'a [u8]>,
 }
 
-/// SOF0/SOF1(8비트 Huffman 순차)이고 첫 SOS가 모든 성분(회색 1 또는 YCbCr 3)을 담은 JPEG만 통과.
-/// progressive·lossless·산술 부호화·CMYK 등은 None → 기존 경로
 fn jpeg_header(d: &[u8]) -> Option<JpegHeader<'_>> {
     if !d.starts_with(&[0xFF, 0xD8]) {
         return None;
@@ -143,7 +125,7 @@ fn jpeg_header(d: &[u8]) -> Option<JpegHeader<'_>> {
     let (mut i, mut sof, mut exif) = (2, None, None);
     loop {
         while d.get(i..i + 2)? == [0xFF, 0xFF] {
-            i += 1; // 채움 바이트
+            i += 1;
         }
         let (&0xFF, &m) = (d.get(i)?, d.get(i + 1)?) else { return None };
         let len = u16::from_be_bytes([*d.get(i + 2)?, *d.get(i + 3)?]) as usize;
@@ -154,7 +136,7 @@ fn jpeg_header(d: &[u8]) -> Option<JpegHeader<'_>> {
                 sof = Some((w as u32, h as u32, seg[5]));
             }
             0xC0..=0xCF if !matches!(m, 0xC4 | 0xC8 | 0xCC) => return None,
-            0xE1 if seg.starts_with(b"Exif\0\0") => exif = Some(&seg[6..]), // zune과 같이 마지막 것을 씀
+            0xE1 if seg.starts_with(b"Exif\0\0") => exif = Some(&seg[6..]),
             0xDA => {
                 let (w, h, n) = sof?;
                 return (len >= 2 && seg.first() == Some(&n) && w > 0 && h > 0).then_some(JpegHeader { w, h, exif });
@@ -172,11 +154,9 @@ fn decode_jpeg_scaled(data: &[u8], head: &JpegHeader, (vw, vh): (u32, u32)) -> O
     let orient = head.exif.and_then(image::metadata::Orientation::from_exif_chunk);
     use image::metadata::Orientation::*;
     let turned = matches!(orient, Some(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH));
-    // 창 맞춤 목표 크기 (원본 방향 기준)
     let (ow, oh) = if turned { (head.h, head.w) } else { (head.w, head.h) };
     let s = (vw as f64 / ow as f64).min(vh as f64 / oh as f64).min(1.0);
     let (tw, th) = if turned { (oh as f64 * s, ow as f64 * s) } else { (ow as f64 * s, oh as f64 * s) };
-    // 양 축 모두 목표 이상인 가장 작은 축소본
     let den = [8, 4, 2].into_iter().find(|&k| head.w.div_ceil(k) as f64 >= tw.ceil() && head.h.div_ceil(k) as f64 >= th.ceil())?;
     let (bw, bh) = (head.w.div_ceil(den), head.h.div_ceil(den));
     let mut dec = jpeg_decoder::Decoder::new(Cursor::new(data));
@@ -206,7 +186,6 @@ fn decode_jpeg_scaled(data: &[u8], head: &JpegHeader, (vw, vh): (u32, u32)) -> O
     })
 }
 
-/// 방향 적용 후 화면 픽셀로 변환
 fn to_px(mut img: DynamicImage, orient: Option<image::metadata::Orientation>) -> (u32, u32, Vec<u32>) {
     if let Some(o) = orient {
         img.apply_orientation(o);
@@ -235,7 +214,6 @@ fn decode_raster(data: Vec<u8>, ext: &str, exif: &mut Vec<String>) -> Result<(Ou
     }
     let format = fmt.map(|f| format!("{f:?}").to_uppercase()).unwrap_or_else(|| ext.to_uppercase());
     if let Some(f) = fmt.filter(|f| matches!(f, ImageFormat::Gif | ImageFormat::WebP | ImageFormat::Png)) {
-        // GIF는 미리 판별하지 않고 프레임 순회로 바로 첫 장을 얻음 (같은 프레임 중복 디코딩 방지)
         if f == ImageFormat::Gif || is_animated(f, &data) {
             let data: Arc<[u8]> = data.into();
             let mut frames = frames(f, data.clone()).map_err(|e| e.to_string())?;
@@ -256,7 +234,6 @@ fn decode_raster(data: Vec<u8>, ext: &str, exif: &mut Vec<String>) -> Result<(Ou
     }
     let mut dec = reader.into_decoder().map_err(|e| e.to_string())?;
     if fmt == Some(ImageFormat::Jpeg) {
-        // into_decoder 경로는 ImageReader::decode의 출력 크기 검사를 거치지 않음
         let (w, h) = dec.dimensions();
         check_size(w, h)?;
         if dec.total_bytes() > 512 << 20 {
@@ -264,7 +241,6 @@ fn decode_raster(data: Vec<u8>, ext: &str, exif: &mut Vec<String>) -> Result<(Ou
         }
     }
     let orient = if fmt == Some(ImageFormat::Jpeg) {
-        // EXIF가 없는 JPEG의 스캔 데이터까지 재탐색하지 않고 기존 회전 판독용 헤더를 재사용함.
         let raw = dec.exif_metadata().ok().flatten();
         let orient = raw.as_deref().and_then(image::metadata::Orientation::from_exif_chunk);
         if let Some(raw) = raw {
@@ -277,13 +253,11 @@ fn decode_raster(data: Vec<u8>, ext: &str, exif: &mut Vec<String>) -> Result<(Ou
     let img = DynamicImage::from_decoder(dec).map_err(|e| e.to_string())?;
     let (w, h, px) = to_px(img, orient);
     if fmt == Some(ImageFormat::Tiff) {
-        // TIFF 자체가 EXIF 컨테이너이므로 파일 버퍼를 옮겨 그대로 사용함.
         *exif = crate::metadata::from_tiff(data);
     }
     Ok(((w, h, px, format), None))
 }
 
-/// 애니메이션 WebP/APNG인지 (헤더만 확인)
 fn is_animated(f: ImageFormat, data: &[u8]) -> bool {
     let c = Cursor::new(data);
     match f {
@@ -293,7 +267,6 @@ fn is_animated(f: ImageFormat, data: &[u8]) -> bool {
     }
 }
 
-/// 애니메이션 프레임 순회자 (원본 바이트를 공유하며 한 장씩 디코딩)
 pub fn frames(f: ImageFormat, data: Arc<[u8]>) -> image::ImageResult<image::Frames<'static>> {
     let c = Cursor::new(data);
     Ok(match f {
@@ -303,7 +276,6 @@ pub fn frames(f: ImageFormat, data: Arc<[u8]>) -> image::ImageResult<image::Fram
     })
 }
 
-/// 헤더에 적힌 크기만 믿고 거대한 메모리를 잡다 죽지 않도록 (image 크레이트 기본 한도 512MB와 동일 수준)
 pub const MAX_PIXELS: u64 = 128 * 1024 * 1024;
 
 pub fn check_size(w: u32, h: u32) -> Result<(), String> {
@@ -314,7 +286,6 @@ pub fn check_size(w: u32, h: u32) -> Result<(), String> {
 pub fn frame_delay(f: &image::Frame) -> Duration {
     let (n, d) = f.delay().numer_denom_ms();
     let ms = if d == 0 { 0 } else { n / d };
-    // 브라우저와 동일: 너무 짧은 지연(0~10ms)은 100ms로
     Duration::from_millis(if ms <= 10 { 100 } else { ms as u64 })
 }
 
@@ -326,7 +297,6 @@ fn is_avif(d: &[u8]) -> bool {
     d.len() > 12 && &d[4..8] == b"ftyp" && (&d[8..12] == b"avif" || &d[8..12] == b"avis")
 }
 
-/// ftyp의 주 브랜드나 호환 브랜드가 HEVC 계열인지 (mif1만 있는 파일은 AVIF일 수 있어 제외)
 fn is_heic(d: &[u8]) -> bool {
     if d.len() < 16 || &d[4..8] != b"ftyp" {
         return false;
@@ -341,8 +311,6 @@ fn is_jxl(d: &[u8]) -> bool {
     d.starts_with(&[0xFF, 0x0A]) || d.starts_with(&[0, 0, 0, 0x0C, b'J', b'X', b'L', b' '])
 }
 
-/// 큰 단일 프레임 VarDCT JXL을 가로 2등분할 Y 좌표 (방향 적용 후 기준).
-/// 경계를 그룹(보통 256px) 안쪽에 둬 EPF/Gabor 패딩이 인접 그룹 1줄만 겹치게 함.
 fn jxl_strip_split(img: &jxl_oxide::JxlImage) -> Option<u32> {
     let (w, h) = (img.width(), img.height());
     if (w as u64) * (h as u64) < 4_000_000 || img.num_loaded_frames() != 1 {
@@ -367,7 +335,6 @@ fn jxl_strip_split(img: &jxl_oxide::JxlImage) -> Option<u32> {
     if groups < 6 {
         return None;
     }
-    // 16px 여유로 EPF(최대 6) + Gabor(1) + YCbCr(1) + 8px 정렬 패딩을 그룹 안에 가둠.
     let raw_split = ((groups / 2) * g).saturating_sub(16);
     let split = if matches!(ih.metadata.orientation, 3 | 4 | 7 | 8) {
         h.checked_sub(raw_split)?
@@ -394,13 +361,11 @@ fn decode_jxl(data: &[u8], exif: &mut Vec<String>) -> Result<Out, String> {
         drop(top);
         img.set_image_region(jxl_oxide::CropInfo { left: 0, top: split, width: w, height: h - split });
         let bottom = img.render_frame(0).map_err(|e| e.to_string())?;
-        // Render가 출력 평면을 소유하므로 디코더 캐시는 픽셀 변환 전에 해제함.
         drop(img);
         append_jxl_render(&bottom, &mut px);
         return Ok((w, h, px, "JXL".into()));
     }
     let render = img.render_frame(0).map_err(|e| e.to_string())?;
-    // Render가 출력 평면을 소유하므로 디코더 캐시는 픽셀 변환 전에 해제함.
     drop(img);
     let mut px = Vec::with_capacity(w as usize * h as usize);
     append_jxl_render(&render, &mut px);
@@ -422,7 +387,6 @@ fn append_jxl_render(render: &jxl_oxide::Render, px: &mut Vec<u32>) {
     }
 }
 
-/// 기본 크기는 SVG에 적힌 크기 그대로 (긴 변 최대 4096px). 확대/축소는 render_svg로 다시 그림
 fn decode_svg(data: &[u8]) -> Result<(Out, resvg::usvg::Tree), String> {
     use resvg::usvg;
     let tree = usvg::Tree::from_data(data, &usvg::Options::default(), &usvg::Resolvers::default())
@@ -434,12 +398,10 @@ fn decode_svg(data: &[u8]) -> Result<(Out, resvg::usvg::Tree), String> {
     Ok(((w, h, px, "SVG".into()), tree))
 }
 
-/// SVG를 w×h 크기에 맞춰 그림 (배경과 합성된 화면 픽셀)
 pub fn render_svg(tree: &resvg::usvg::Tree, w: u32, h: u32) -> Vec<u32> {
     render_svg_region(tree, w, h, 0, 0, w, h)
 }
 
-/// SVG를 sw×sh 크기로 키웠을 때 (x, y)부터 w×h 영역만 그림 (아주 큰 확대에서 화면에 보이는 부분만)
 pub fn render_svg_region(tree: &resvg::usvg::Tree, sw: u32, sh: u32, x: u32, y: u32, w: u32, h: u32) -> Vec<u32> {
     use resvg::tiny_skia;
     let Some(mut pm) = tiny_skia::Pixmap::new(w, h) else { return vec![BG; w as usize * h as usize] };
@@ -447,7 +409,6 @@ pub fn render_svg_region(tree: &resvg::usvg::Tree, sw: u32, sh: u32, x: u32, y: 
     let (kx, ky) = (sw as f32 / size.width(), sh as f32 / size.height());
     let t = tiny_skia::Transform::from_row(kx, 0.0, 0.0, ky, -(x as f32), -(y as f32));
     resvg::render(tree, t, &mut pm.as_mut());
-    // tiny-skia는 premultiplied RGBA
     pm.data()
         .chunks_exact(4)
         .map(|p| {
@@ -478,7 +439,6 @@ pub fn blend(r: u8, g: u8, b: u8, a: u8) -> u32 {
 mod tests {
     use super::*;
 
-    /// 4000×2000(8MP) 사분면 색 JPEG. orient가 있으면 그 EXIF 방향을 넣음
     fn quadrants(orient: Option<u8>) -> Vec<u8> {
         use image::{ExtendedColorType, ImageEncoder, codecs::jpeg::JpegEncoder};
         let (w, h) = (4000u32, 2000u32);
@@ -492,7 +452,6 @@ mod tests {
         let mut jpeg = Vec::new();
         let mut enc = JpegEncoder::new_with_quality(&mut jpeg, 90);
         if let Some(o) = orient {
-            // TIFF IFD: Orientation = o
             let mut tiff = b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec();
             tiff[18] = o;
             enc.set_exif_metadata(tiff).unwrap();
@@ -508,8 +467,6 @@ mod tests {
             let full = decode(jpeg.clone(), "q.jpg").unwrap();
             let fit = decode_fit(jpeg, "q.jpg", || Some((1280, 900))).unwrap();
             let turned = o >= 5;
-            // 원본 크기는 같고 버퍼만 축소: 1280×900 창 맞춤을 채우는 가장 작은 비율
-            // (가로 4000×2000 → 1/2, 세로 2000×4000 → 450×900이 목표라 1/4)
             let den = if turned { 4 } else { 2 };
             assert_eq!((fit.w, fit.h), (full.w, full.h), "orientation {o}");
             assert_eq!((fit.w, fit.h), if turned { (2000, 4000) } else { (4000, 2000) });
@@ -527,21 +484,17 @@ mod tests {
     #[test]
     fn fit_decode_keeps_full_path_when_not_applicable() {
         let jpeg = quadrants(None);
-        // 창이 원본보다 크면 축소 없음
         let big = decode_fit(jpeg.clone(), "q.jpg", || Some((5000, 3000))).unwrap();
         assert_eq!((big.pw, big.ph), (4000, 2000));
-        // progressive(SOF2) 표시가 있으면 축소 대상 아님
         let sof = jpeg.windows(2).position(|m| m == [0xFF, 0xC0]).unwrap();
         let mut progressive = jpeg.clone();
         progressive[sof + 1] = 0xC2;
         assert!(jpeg_header(&progressive).is_none());
         assert!(jpeg_header(&jpeg).is_some());
-        // 8MP 미만은 viewport를 묻지 않고 기존 경로
         let mut small = Vec::new();
         image::RgbImage::new(64, 32).write_to(&mut Cursor::new(&mut small), ImageFormat::Jpeg).unwrap();
         let d = decode_fit(small, "s.jpg", || panic!("viewport asked")).unwrap();
         assert_eq!((d.w, d.h, d.pw, d.ph), (64, 32, 64, 32));
-        // 잘린 헤더는 패닉 없이 None
         for n in 0..jpeg.len().min(700) {
             let _ = jpeg_header(&jpeg[..n]);
         }

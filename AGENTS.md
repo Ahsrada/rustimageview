@@ -18,6 +18,8 @@ rustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 - **Windows 전용 GUI, Linux는 테스트 전용.** GUI 창/이벤트 루프/그리기는 `#[cfg(windows)]`로 분리하고 Linux에서는 `cargo test`와 `probe` 테스트만 유지함. 변경 후 `cargo test --release`와 `cargo check --release --target x86_64-pc-windows-gnu` 모두 통과해야 함.
 - **GPU 안 씀.** Win32 API(`windows-sys` 0.52) + GDI `SetDIBitsToDevice`로 CPU 렌더링. wgpu, OpenGL 같은 GPU 스택은 메모리를 많이 써서 넣지 않음.
 - 폰트는 번들하지 않고 런타임에 시스템 폰트를 찾아 씀 (`src/font.rs`).
+- **주석 금지.** 코드에 주석을 달지 않음 (Rust `//`·`///`·`//!`·`/* */`, TOML·Python·rc 주석 포함). 예외는 `unsafe` 블록이 왜 안전한지 적는 `// SAFETY:` 주석뿐. 설명이 필요하면 이름과 구조로 드러내고, 설계 배경은 이 문서에 적음.
+- **항상 코드베이스로 확인.** 내용과 근거는 추측·기억·이 문서만 믿지 말고 실제 코드를 읽어 확인한 뒤 작업함 (호출부·테스트·관련 파일까지). 이 문서와 코드가 다르면 코드가 기준이고, 이 문서를 고침.
 
 ## 커밋 / 릴리스
 

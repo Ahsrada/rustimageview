@@ -5,18 +5,14 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// Expected warmup window placement and size.
 pub const TARGET_WIN_X: i32 = 100;
 pub const TARGET_WIN_Y: i32 = 100;
 pub const TARGET_WIN_W: i32 = 1280;
 pub const TARGET_WIN_H: i32 = 900;
 pub const WIN_SIZE_TOLERANCE_PX: i32 = 16;
 
-/// Pixel patch side length for verifying actual client-area changes.
 pub const PATCH_SIDE: i32 = 160;
-/// Minimum RGB channel range to treat a frame as real image content (not solid loading bg).
 pub const CONTENT_RANGE_THRESHOLD: u8 = 40;
-/// Mean per-channel absolute difference to treat a client-area patch as visually changed.
 pub const PIXEL_DIFF_THRESHOLD: f64 = 2.0;
 
 pub const FIRST_QUIET_MS: u64 = 1000;
@@ -25,8 +21,6 @@ pub const PAGE_SETTLE_QUIET_MS: u64 = 150;
 pub const PAGE_MAX_CONSECUTIVE_FAILS: usize = 3;
 
 pub const CSV_HEADER: &str = "viewer,target,run,first_ms,page_median_ms,page_max_ms,page_fail,ws_mb,peak_mb,private_mb,first_change_ms,last_change_ms,change_times_ms,page_settle_median_ms,page_settle_max_ms,first_ws_mb,first_peak_mb,first_private_mb,win_rect,win_size_warn";
-
-// ───────────────────────── CLI Args ─────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Args {
@@ -133,11 +127,8 @@ where
     }))
 }
 
-// ───────────────────────── Targets ─────────────────────────
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetSpec {
-    /// Target identifier in Windows-style relative path (matches bench.ps1 / result.csv).
     pub name: &'static str,
     pub pages: usize,
 }
@@ -187,10 +178,6 @@ pub fn resolve_target_path(data_dir: &Path, target_name: &str) -> PathBuf {
     p
 }
 
-// ───────────────────────── Time Conversion ─────────────────────────
-
-/// Paired (QPC, FILETIME) anchor used to convert GetProcessTimes (100ns FILETIME)
-/// onto the QueryPerformanceCounter timeline shared with DXGI LastPresentTime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockAnchor {
     pub qpc: i64,
@@ -199,21 +186,18 @@ pub struct ClockAnchor {
 }
 
 impl ClockAnchor {
-    /// Convert a FILETIME (100ns ticks since 1601-01-01 UTC) into QPC ticks.
     pub fn filetime_to_qpc(&self, ft_100ns: u64) -> i64 {
         let delta_100ns = ft_100ns as i128 - self.filetime_100ns as i128;
         let delta_qpc = (delta_100ns * self.qpc_freq as i128) / 10_000_000;
         (self.qpc as i128 + delta_qpc).clamp(i64::MIN as i128, i64::MAX as i128) as i64
     }
 
-    /// Resolve t0 on the QPC axis from process creation FILETIME, guarding against
-    /// system clock step jumps (>1s away from qpc_before_create).
     pub fn resolve_t0_qpc(&self, creation_ft_100ns: Option<u64>, qpc_before_create: i64) -> i64 {
         let Some(ft) = creation_ft_100ns else {
             return qpc_before_create;
         };
         let converted = self.filetime_to_qpc(ft);
-        let max_drift = self.qpc_freq; // 1 second
+        let max_drift = self.qpc_freq;
         if (converted as i128 - qpc_before_create as i128).abs() > max_drift as i128 {
             return qpc_before_create;
         }
@@ -235,8 +219,6 @@ pub fn ms_to_qpc_ticks(ms: u64, qpc_freq: i64) -> i64 {
 pub fn filetime_parts_to_u64(low: u32, high: u32) -> u64 {
     ((high as u64) << 32) | (low as u64)
 }
-
-// ───────────────────────── Rect Geometry ─────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
@@ -308,7 +290,6 @@ pub fn overlaps_any(target: Rect, dirty: &[Rect], move_dst: &[Rect]) -> bool {
     dirty.iter().any(|r| target.intersects(r)) || move_dst.iter().any(|r| target.intersects(r))
 }
 
-/// Centered patch of at most `max_side x max_side` inside `client`, clipped to `bounds`.
 pub fn center_patch(client: Rect, max_side: i32, bounds: Rect) -> Option<Rect> {
     if max_side <= 0 {
         return None;
@@ -334,9 +315,6 @@ pub fn size_warning(actual: Rect, expected_w: i32, expected_h: i32, tolerance: i
     }
 }
 
-// ───────────────────────── Pixel Metrics ─────────────────────────
-
-/// Max minus min across B, G, R bytes of a BGRA8 buffer (alpha ignored).
 pub fn bgra_rgb_range(bgra: &[u8]) -> u8 {
     let mut lo = 255u8;
     let mut hi = 0u8;
@@ -353,8 +331,6 @@ pub fn bgra_rgb_range(bgra: &[u8]) -> u8 {
     hi.saturating_sub(lo)
 }
 
-/// Mean absolute difference across B, G, R channels between two BGRA8 buffers.
-/// Returns 255.0 if buffer lengths differ (e.g. patch resized).
 pub fn bgra_mean_abs_diff(a: &[u8], b: &[u8]) -> f64 {
     if a.len() != b.len() {
         return 255.0;
@@ -372,19 +348,13 @@ pub fn bgra_mean_abs_diff(a: &[u8], b: &[u8]) -> f64 {
     sum as f64 / (n_pixels as f64 * 3.0)
 }
 
-// ───────────────────────── Stability Trackers ─────────────────────────
-
 const MAX_RECORDED_CHANGES: usize = 64;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FirstDisplayResult {
-    /// Final stable display time from t0 (None if timed out before content appeared).
     pub first_ms: Option<f64>,
-    /// Earliest client-area change from t0 (may be initial blank/loading frame).
     pub first_change_ms: Option<f64>,
-    /// Most recent client-area change from t0.
     pub last_change_ms: Option<f64>,
-    /// All intermediate change timestamps (ms from t0).
     pub change_times_ms: Vec<f64>,
 }
 
@@ -443,7 +413,6 @@ impl FirstDisplayTracker {
         now_qpc.saturating_sub(self.t0_qpc) >= self.timeout_ticks
     }
 
-    /// Suggested AcquireNextFrame wait timeout in milliseconds.
     pub fn next_wait_ms(&self, now_qpc: i64) -> u32 {
         let timeout_rem = self
             .t0_qpc
@@ -543,8 +512,6 @@ impl PageTurnTracker {
         })
     }
 }
-
-// ───────────────────────── Memory & Results / CSV ─────────────────────────
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MemSample {
@@ -745,8 +712,6 @@ pub fn format_summary_table(rows: &[SummaryRow]) -> String {
     out
 }
 
-// ───────────────────────── Unit Tests ─────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -807,29 +772,24 @@ mod tests {
 
     #[test]
     fn clock_anchor_filetime_to_qpc_conversion() {
-        // 10 MHz QPC frequency (exact 1:1 with 100ns FILETIME ticks)
         let anchor = ClockAnchor {
             qpc: 1_000_000_000,
             qpc_freq: 10_000_000,
             filetime_100ns: 133_500_000_000_000_000,
         };
-        // +25.5 ms = +255_000 ticks (100ns)
         let creation_ft = anchor.filetime_100ns + 255_000;
         let t0 = anchor.filetime_to_qpc(creation_ft);
         assert_eq!(t0, anchor.qpc + 255_000);
         assert!((qpc_delta_ms(anchor.qpc, t0, anchor.qpc_freq) - 25.5).abs() < 1e-6);
 
-        // Negative offset (-12.5 ms)
         let earlier = anchor.filetime_to_qpc(anchor.filetime_100ns - 125_000);
         assert!((qpc_delta_ms(earlier, anchor.qpc, anchor.qpc_freq) - 12.5).abs() < 1e-6);
 
-        // Guard against clock jump (>1s drift falls back to qpc_before_create)
-        let jumped_ft = anchor.filetime_100ns + 50_000_000; // +5s
+        let jumped_ft = anchor.filetime_100ns + 50_000_000;
         let resolved = anchor.resolve_t0_qpc(Some(jumped_ft), anchor.qpc);
         assert_eq!(resolved, anchor.qpc);
 
-        // Normal small delta within 1s uses converted GetProcessTimes
-        let normal_ft = anchor.filetime_100ns + 30_000; // +3ms
+        let normal_ft = anchor.filetime_100ns + 30_000;
         let resolved_ok = anchor.resolve_t0_qpc(Some(normal_ft), anchor.qpc);
         assert_eq!(resolved_ok, anchor.qpc + 30_000);
     }
@@ -841,7 +801,6 @@ mod tests {
         let right_edge = Rect::new(1372, 100, 1380, 1000);
         let inner_dirty = Rect::new(200, 200, 220, 220);
 
-        // Non-client titlebar and edge touching boundary must NOT intersect client area
         assert!(!client.intersects(&titlebar));
         assert!(!client.intersects(&right_edge));
         assert!(client.intersects(&inner_dirty));
@@ -854,7 +813,6 @@ mod tests {
         assert_eq!(patch.height(), 160);
         assert!(client.intersects(&patch));
 
-        // Clipped near monitor edge
         let partial = Rect::new(1850, 100, 2100, 300);
         let patch2 = center_patch(partial, 160, bounds).unwrap();
         assert_eq!(patch2.width(), 70);
@@ -877,20 +835,16 @@ mod tests {
 
     #[test]
     fn first_display_tracker_ignores_solid_loading_screen_and_tracks_last_change() {
-        let freq = 10_000_000i64; // 10 MHz -> 10_000 ticks/ms
+        let freq = 10_000_000i64;
         let t0 = 100_000i64;
         let mut tr = FirstDisplayTracker::new(t0, freq, 1000, 30_000);
 
-        // Blank dark loading window at 40ms -> recorded as first_change, NOT content
         tr.on_change(t0 + 40 * 10_000, false);
-        // Even 2 seconds later, must NOT settle because no real content appeared yet!
         assert!(!tr.is_settled(t0 + 2040 * 10_000));
 
-        // Blurry preview at 2200ms
         tr.on_change(t0 + 2200 * 10_000, true);
         assert!(!tr.is_settled(t0 + 2800 * 10_000));
 
-        // Final crisp image at 2600ms
         tr.on_change(t0 + 2600 * 10_000, true);
         assert!(!tr.is_settled(t0 + 3599 * 10_000));
         assert!(tr.is_settled(t0 + 3600 * 10_000));
@@ -908,12 +862,10 @@ mod tests {
         let send = 500_000i64;
         let mut tr = PageTurnTracker::new(send, freq, 3000, 150);
 
-        // First frame (nearest preview) at 16ms
         tr.on_change(send + 16 * 10_000);
         assert!(tr.finish().is_some());
         assert!(!tr.is_settled(send + 100 * 10_000));
 
-        // Crisp resized frame at 64ms
         tr.on_change(send + 64 * 10_000);
         assert!(!tr.is_settled(send + 200 * 10_000));
         assert!(tr.is_settled(send + 214 * 10_000));
@@ -926,7 +878,6 @@ mod tests {
     #[test]
     fn csv_header_columns_and_summary() {
         let cols: Vec<&str> = CSV_HEADER.split(',').collect();
-        // First 10 columns match legacy bench.ps1 result.csv
         assert_eq!(
             &cols[..10],
             &[

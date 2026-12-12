@@ -36,8 +36,6 @@ unsafe extern "system" fn ctrl_handler(ctrl_type: u32) -> BOOL {
         | CTRL_SHUTDOWN_EVENT => {
             CANCELLED.store(true, Ordering::SeqCst);
             restore_animations();
-            // Return TRUE for Ctrl+C/Break so main loop can clean up viewer process & exit cleanly.
-            // For Close/Logoff/Shutdown, also restore immediately and allow OS termination if needed.
             BOOL::from(ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT)
         }
         _ => BOOL::from(false),
@@ -90,8 +88,6 @@ fn apply_anim(min_animate: i32, client_area_anim: bool) -> Result<(), String> {
         )
         .map_err(|e| format!("SPI_SETANIMATION failed: {e}"))?;
 
-        // NOTE: For SPI_SETCLIENTAREAANIMATION, pvParam is the BOOL value cast as a pointer,
-        // NOT a pointer to a BOOL (unlike SPI_GETCLIENTAREAANIMATION).
         let pv = if client_area_anim { 1usize } else { 0usize } as *mut c_void;
         SystemParametersInfoW(SPI_SETCLIENTAREAANIMATION, 0, Some(pv), SPIF_SENDCHANGE)
             .map_err(|e| format!("SPI_SETCLIENTAREAANIMATION failed: {e}"))?;
@@ -99,8 +95,6 @@ fn apply_anim(min_animate: i32, client_area_anim: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Idempotent restore of saved Windows animation settings. Safe to call from Drop, panic hook,
-/// and console Ctrl+C handler.
 pub fn restore_animations() {
     let saved = saved_slot().lock().ok().and_then(|mut g| g.take());
     if let Some(orig) = saved
@@ -110,8 +104,6 @@ pub fn restore_animations() {
     }
 }
 
-/// RAII guard that disables Windows window animations for the duration of the benchmark and
-/// guarantees restoration on normal exit, Ctrl+C/Break/Close, and panic.
 pub struct AnimGuard {
     _private: (),
 }
@@ -124,20 +116,17 @@ impl AnimGuard {
             *slot = Some(orig);
         }
 
-        // Install panic hook wrapper so even an unexpected panic restores animations immediately.
         let prev_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             restore_animations();
             prev_hook(info);
         }));
 
-        // Install console control handler for Ctrl+C / Ctrl+Break / window close.
         unsafe {
             let _ = SetConsoleCtrlHandler(Some(ctrl_handler), true);
         }
 
         if let Err(e) = apply_anim(0, false) {
-            // Clear saved slot if we failed partway and attempt best-effort restore.
             restore_animations();
             return Err(e);
         }

@@ -1,5 +1,3 @@
-//! EXIF에서 오버레이에 표시할 값만 읽음.
-
 use std::io::Cursor;
 
 use exif::{Exif, In, Reader, Tag, Value};
@@ -70,7 +68,6 @@ fn lines(exif: Option<Exif>) -> Vec<String> {
 }
 
 fn text_value(bytes: &[u8]) -> Option<String> {
-    // 표시용 텍스트 한 줄만 유지하고 긴 코멘트로 오버레이 캐시가 커지지 않도록 함.
     let value: String = String::from_utf8_lossy(&bytes[..bytes.len().min(512)])
         .trim().chars().filter(|c| !c.is_control()).take(120).collect();
     (!value.trim().is_empty()).then_some(value)
@@ -81,7 +78,6 @@ fn text_value(bytes: &[u8]) -> Option<String> {
 fn png_overlay_omits_missing_and_blank_fields() {
     use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 
-    // TIFF IFD with Make = "Acme" and an empty Model.
     let tiff = b"II\x2a\0\x08\0\0\0\x02\0\x0f\x01\x02\0\x05\0\0\0\x26\0\0\0\x10\x01\x02\0\x01\0\0\0\0\0\0\0\0\0\0\0Acme\0";
     for has_exif in [false, true] {
         let mut png = Vec::new();
@@ -104,7 +100,6 @@ fn png_overlay_omits_missing_and_blank_fields() {
 fn jpeg_overlay_keeps_orientation_handling() {
     use image::{ExtendedColorType, ImageEncoder, codecs::jpeg::JpegEncoder};
 
-    // TIFF IFD with Make = "Acme" and Orientation = 6 (90°).
     let tiff = b"II\x2a\0\x08\0\0\0\x02\0\x0f\x01\x02\0\x05\0\0\0\x26\0\0\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0Acme\0";
     let mut jpeg = Vec::new();
     let mut encoder = JpegEncoder::new(&mut jpeg);

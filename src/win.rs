@@ -1,5 +1,3 @@
-//! Windows 우클릭 메뉴, 클립보드, 휴지통 및 환경설정.
-
 use std::ffi::OsString;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -36,8 +34,6 @@ use crate::source::ASSOC_GROUPS;
 use crate::window::{bitmap_info, w};
 use crate::{Zoom, decode::Decoded};
 
-// ───────────── 우클릭 메뉴 ─────────────
-
 #[derive(Clone, Copy)]
 pub enum MenuCmd {
     View(Zoom),
@@ -71,7 +67,6 @@ pub struct MenuState {
     pub archive: bool,
 }
 
-/// 커서 위치에 메뉴를 띄우고 고른 항목을 돌려줌
 pub fn context_menu(hwnd: HWND, state: MenuState) -> Option<MenuCmd> {
     use MenuCmd::*;
     let enabled = |on| if on { 0 } else { MF_GRAYED };
@@ -119,14 +114,12 @@ pub fn context_menu(hwnd: HWND, state: MenuState) -> Option<MenuCmd> {
         }
         let mut p = POINT { x: 0, y: 0 };
         GetCursorPos(&mut p);
-        SetForegroundWindow(hwnd); // 없으면 메뉴 밖을 눌러도 안 닫힘
+        SetForegroundWindow(hwnd);
         let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd, null());
         DestroyMenu(m);
         items.get((cmd as usize).checked_sub(1)?)?.map(|(action, _, _)| action)
     }
 }
-
-// ───────────── 이미지 클립보드 및 삭제 ─────────────
 
 struct ClipboardBlock {
     format: u32,
@@ -197,7 +190,6 @@ fn write_clipboard(hwnd: HWND, blocks: &mut [ClipboardBlock]) -> io::Result<()> 
     }
 }
 
-// Rust의 정규화된 Windows 경로에는 Shell이 받지 않는 \\?\ 접두사가 붙을 수 있음.
 fn shell_path(path: &Path) -> io::Result<Vec<u16>> {
     let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
     match path.components().next() {
@@ -251,7 +243,6 @@ fn image_clipboard(hwnd: HWND, w: u32, h: u32, pixels: &[u32]) -> io::Result<Cli
     if bitmap == 0 {
         ClipboardBlock::new(CF_DIB.into(), info.bmiHeader, bytemuck::cast_slice(pixels))
     } else {
-        // CF_DIB과 CF_DIBV5는 Windows가 필요할 때 변환함.
         Ok(ClipboardBlock { format: CF_BITMAP.into(), handle: bitmap })
     }
 }
@@ -331,7 +322,6 @@ fn recycle_file(hwnd: HWND, path: &Path) -> io::Result<()> {
         co::FOF::ALLOWUNDO | co::FOF::WANTNUKEWARNING | co::FOF::NORECURSION | co::FOF::NO_CONNECTED_ELEMENTS,
     ).map_err(hresult)?;
     let sink = shell::IFileOperationProgressSink::new_impl();
-    // Shell이 영구 삭제를 시도하면 그 항목의 작업을 취소함.
     sink.PreDeleteItem(|flags, _| {
         if flags.has(co::TSF::DELETE_RECYCLE_IF_POSSIBLE) {
             Ok(())
@@ -350,9 +340,7 @@ fn recycle_file(hwnd: HWND, path: &Path) -> io::Result<()> {
     }
 }
 
-/// 작업표시줄 전체화면 알림용 ITaskbarList2 래퍼 (처음 필요할 때 1회 생성해 재사용)
 pub struct Taskbar {
-    // ITaskbarList2를 먼저 Release한 뒤 CoUninitialize가 실행되도록 선언 순서 유지
     list: winsafe::ITaskbarList2,
     _com: winsafe::guard::CoUninitializeGuard,
 }
@@ -378,8 +366,6 @@ impl Taskbar {
         let _ = self.list.MarkFullscreenWindow(&h, fullscreen);
     }
 }
-
-// ───────────── 환경설정: 파일 연결 (HKCU\Software\Classes, 관리자 권한 불필요) ─────────────
 
 const CLASSES: &str = "Software\\Classes\\";
 const ID_FIRST: i32 = 1000;
@@ -428,7 +414,6 @@ fn register(ext: &str, label: &str, icon_id: usize, exe: &str) {
     reg_set(&format!("{id}\\DefaultIcon"), None, &format!("\"{exe}\",-{icon_id}"));
     reg_set(&format!("{id}\\shell\\open\\command"), None, &format!("\"{exe}\" \"%1\""));
     reg_set(&format!(".{ext}\\OpenWithProgids"), Some(&id), "");
-    // 사용자가 Windows에서 직접 고른 기본 앱(UserChoice)이 있으면 그쪽이 우선함
     reg_set(&format!(".{ext}"), None, &id);
 }
 
@@ -444,7 +429,6 @@ fn unregister(ext: &str, id: &str) {
     }
 }
 
-/// 시스템 앱 테마가 다크인지 조회 (AppsUseLightTheme == 0이면 다크)
 pub fn is_dark_theme(theme: u8) -> bool {
     match theme {
         1 => false,
@@ -471,7 +455,6 @@ pub fn is_dark_theme(theme: u8) -> bool {
     }
 }
 
-/// 환경설정 대화상자 (assets/rustimgview.rc의 100번)
 const ID_WHEEL_ZOOM: i32 = 910;
 const ID_WHEEL_NAV: i32 = 911;
 const ID_RESET_ZOOM: i32 = 912;
@@ -481,18 +464,15 @@ const ID_THEME_DARK: i32 = 915;
 
 const ID_NEW_WINDOW: i32 = 916;
 
-/// 환경설정 대화상자에서 고르는 보기 옵션
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Prefs {
     pub wheel_zoom: bool,
     pub reset_zoom: bool,
-    /// 0=시스템, 1=라이트, 2=다크
     pub theme: u8,
     pub new_window: bool,
 }
 
 impl Prefs {
-    /// 대화상자 인자/반환값(isize)으로 주고받기 위한 비트 묶음
     fn pack(self) -> isize {
         self.wheel_zoom as isize
             | ((self.reset_zoom as isize) << 1)
@@ -511,11 +491,9 @@ impl Prefs {
     }
 }
 
-/// 환경설정 대화상자. 적용하면 고른 옵션, 취소하면 None.
 pub fn preferences(hwnd: HWND, prefs: Prefs) -> Option<Prefs> {
     // SAFETY: 인스턴스 0은 현재 exe에 포함된 리소스를 사용함
     let r = unsafe { DialogBoxParamW(0, 100 as _, hwnd, Some(dlg_proc), prefs.pack()) };
-    // 0은 취소, -1은 대화상자 생성 실패.
     (r > 0).then(|| Prefs::unpack(r - 1))
 }
 
@@ -592,9 +570,7 @@ fn apply(h: HWND) {
         let on = unsafe { IsDlgButtonChecked(h, ID_FIRST + i as i32) } == BST_CHECKED;
         let was = is_registered(exts[0]);
         for ext in *exts {
-            // 이름 변경(lustimgview → rustimgview) 전에 등록한 연결은 항상 정리
             unregister(ext, &format!("lustimgview.{ext}"));
-            // 체크된 것은 매번 다시 씀: exe를 옮긴 뒤 적용하면 경로가 갱신됨
             if on {
                 register(ext, label, i + 2, &exe);
             } else if was {

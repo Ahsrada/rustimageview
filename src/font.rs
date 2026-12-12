@@ -1,6 +1,3 @@
-//! 오버레이 텍스트 렌더러. 시스템 폰트를 런타임에 찾아 쓰고(번들 없음),
-//! 글리프가 없을 때만 다음 폰트(CJK 등)를 지연 로드한다.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -41,10 +38,8 @@ impl Text {
         while self.next < self.candidates.len() {
             let p = &self.candidates[self.next];
             self.next += 1;
-            // mmap: CJK 폰트(~20MB)도 실제 쓰는 글리프 페이지만 메모리에 올라옴
             // SAFETY: 시스템 폰트 파일은 실행 중 바뀌지 않는다고 가정
             let Ok(map) = std::fs::File::open(p).and_then(|f| unsafe { memmap2::Mmap::map(&f) }) else { continue };
-            // 로드한 폰트는 프로그램 끝까지 쓰므로 leak (최대 후보 수만큼만)
             let data: &'static [u8] = Box::leak(Box::new(map));
             if let Ok(f) = FontRef::try_from_slice_and_index(data, 0) {
                 self.fonts.push(f);
@@ -106,7 +101,6 @@ impl Text {
         s.chars().map(|c| self.glyph(c).map(|g| g.advance).unwrap_or(0.0)).sum()
     }
 
-    /// (x, baseline) 위치에 흰색 텍스트를 그린다.
     pub fn draw(&mut self, buf: &mut [u32], bw: usize, bh: usize, x: f32, baseline: f32, s: &str, color: u32) {
         let mut pen = x;
         for c in s.chars() {

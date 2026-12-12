@@ -1,5 +1,3 @@
-//! Win32 창 생성, GDI 출력, 고해상도 대기 타이머, 메시지 루프 및 입력 연동.
-
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -63,7 +61,6 @@ use crate::{WheelBatch, should_skip_repeat_key, win};
 
 const MAIN_CLASS: &str = "rustimgview_window";
 const CURTAIN_CLASS: &str = "rustimgview_curtain";
-/// 다른 실행 인스턴스가 "이 파일 열기"를 보낼 때 쓰는 WM_COPYDATA 식별값 ("RIV1")
 const COPYDATA_OPEN: usize = 0x5249_5631;
 const NORMAL_STYLE: u32 = WS_OVERLAPPEDWINDOW | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
 const NORMAL_EX_STYLE: u32 = WS_EX_WINDOWEDGE | WS_EX_APPWINDOW;
@@ -77,11 +74,9 @@ struct WinState {
     cursor_grab: HCURSOR,
     dark_titlebar: Cell<Option<bool>>,
     taskbar: OnceCell<Option<win::Taskbar>>,
-    /// 2단계 스타일 커밋 중 중간 WM_SIZE가 선렌더 버퍼를 덮어쓰지 않도록 억제
     suppress_size_present: Cell<bool>,
 }
 
-/// Win10 1803+ 고해상도 대기 타이머 (~0.5ms). 미지원 환경은 None → ms 대기로 폴백.
 struct WaitTimer(HANDLE);
 
 impl WaitTimer {
@@ -142,8 +137,6 @@ fn monitor_rect(hwnd: HWND) -> Option<RECT> {
     monitor_info(hwnd).map(|mi| mi.rcMonitor)
 }
 
-/// 큰 이미지 맞춤 축소 목표 크기: 현재 창과 현재 모니터 전체 크기 중 큰 쪽
-/// (전체화면 맞춤 보기 진입 시 원본 재디코딩을 피하기 위함)
 fn decode_viewport(hwnd: HWND, cw: u32, ch: u32) -> (u32, u32) {
     match monitor_rect(hwnd) {
         Some(r) => (
@@ -172,7 +165,6 @@ fn primary_monitor_size() -> Option<(u32, u32)> {
     }
 }
 
-/// 전체화면 전환 동안 layered 팝업 커튼 창으로 모니터를 덮고 그 밑에서 전환 (Drop 시 반드시 파괴)
 struct CurtainGuard(HWND);
 
 impl CurtainGuard {
@@ -199,7 +191,6 @@ impl CurtainGuard {
         };
 
         let copied = if hbmp != 0 && !bits.is_null() {
-            // App 차용은 framebuf → DIB 복사 동안만 짧게 유지
             if let Ok(app) = state.app.try_borrow() {
                 if app.framebuf.len() >= count {
                     // SAFETY: CreateDIBSection이 할당한 width*height u32 버퍼에 알파 0xFF를 채워 복사
@@ -303,7 +294,6 @@ impl Drop for CurtainGuard {
     }
 }
 
-/// 제목줄 다크/라이트 적용. 상태가 실제로 바뀐 경우 true 반환.
 fn apply_titlebar_theme(hwnd: HWND, theme: u8, prev: Option<&Cell<Option<bool>>>) -> bool {
     let dark = win::is_dark_theme(theme);
     if let Some(cell) = prev {
@@ -356,7 +346,6 @@ fn lparam_eq_wide(lparam: LPARAM, expected: &str) -> bool {
     }
 }
 
-/// 전체화면 해제 후 예상 클라이언트 크기 (선렌더용, 미세 오차 시 WM_SIZE에서 자동 재렌더)
 fn restore_client_size(hwnd: HWND, saved: Option<&WINDOWPLACEMENT>) -> Option<(u32, u32)> {
     let wp = saved?;
     let dpi = (dpi_scale(hwnd) * 96.0).round() as u32;
@@ -365,7 +354,6 @@ fn restore_client_size(hwnd: HWND, saved: Option<&WINDOWPLACEMENT>) -> Option<(u
     unsafe { AdjustWindowRectExForDpi(&mut adj, NORMAL_STYLE, 0, NORMAL_EX_STYLE, dpi) };
     if wp.showCmd == SW_SHOWMAXIMIZED as u32 {
         let work = monitor_info(hwnd)?.rcWork;
-        // 최대화 창은 외곽 리사이즈 테두리가 작업영역 밖으로 나가고 상단 제목줄만 안쪽에 남음
         let caption = (-adj.top - adj.bottom).max(0);
         let cw = (work.right - work.left).max(0) as u32;
         let ch = ((work.bottom - work.top) - caption).max(0) as u32;
@@ -386,7 +374,6 @@ fn key_down(vk: u16) -> bool {
 }
 
 fn lparam_pos(lparam: LPARAM) -> (f64, f64) {
-    // 창 밖 드래그 시 음수 좌표가 오므로 부호 있는 i16으로 변환
     let x = (lparam & 0xFFFF) as i16 as f64;
     let y = ((lparam >> 16) & 0xFFFF) as i16 as f64;
     (x, y)
@@ -402,7 +389,7 @@ pub fn bitmap_info(ww: u32, wh: u32) -> BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: ww as i32,
-            biHeight: -(wh as i32), // top-down DIB
+            biHeight: -(wh as i32),
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB,
@@ -440,12 +427,10 @@ fn present_dc(hdc: HDC, ww: u32, wh: u32, pixels: &[u32]) {
     }
 }
 
-/// 즉시 동기 렌더 + GDI 출력 (WM_SIZE, 최초 표시, 전체화면 해제, DPI 변경용)
 fn present_now(hwnd: HWND, app: &mut App, cw: u32, ch: u32) {
     if cw == 0 || ch == 0 {
         return;
     }
-    // 선렌더된 최신 framebuf가 크기까지 일치하면 재렌더 없이 즉시 출력
     if app.dirty || app.fb_size != (cw, ch) {
         let scale = dpi_scale(hwnd) as f32;
         if !app.render(cw, ch, scale) {
@@ -464,7 +449,6 @@ fn present_now(hwnd: HWND, app: &mut App, cw: u32, ch: u32) {
 }
 
 fn drain_events(state: &WinState) {
-    // App 차용을 먼저 확보해 실패 시 채널의 로더 결과를 꺼내 버리지 않도록 함
     let Ok(mut app) = state.app.try_borrow_mut() else { return };
     let Ok(rx) = state.rx.try_borrow() else { return };
     while let Ok(ev) = rx.try_recv() {
@@ -478,8 +462,6 @@ fn taskbar_mark_fullscreen(state: &WinState, hwnd: HWND, fullscreen: bool) {
     }
 }
 
-/// Borderless 전체화면 전환. 반드시 App 차용이 해제된 상태에서 호출해야 함
-/// (layered 팝업 커튼으로 모니터를 덮고 그 밑에서 스타일 커밋·셸 알림·크기 전환 후 커튼 파괴).
 fn toggle_fullscreen(hwnd: HWND, state: &WinState) {
     let entering = state.app.try_borrow().is_ok_and(|a| !a.fullscreen);
 
@@ -495,15 +477,12 @@ fn toggle_fullscreen(hwnd: HWND, state: &WinState) {
             if unsafe { GetWindowPlacement(hwnd, &mut wp) } != 0 {
                 app.saved_placement = Some(wp);
             }
-            // 전환 전 모니터 크기로 선렌더 (커튼 내용이자 WM_SIZE 즉시 출력용)
             if tw > 0 && th > 0 && !app.is_waiting() {
                 app.render(tw, th, dpi_scale(hwnd) as f32);
             }
-            // SetWindowPos 중 동기 재진입되는 WM_SIZE/WM_MOVE가 일반 크기를 덮어쓰지 않게 먼저 표시
             app.fullscreen = true;
         }
         let curtain = CurtainGuard::show(state, r, tw, th);
-        // 스타일 변경을 SWP_FRAMECHANGED로 커널에 먼저 커밋한 뒤 MarkFullscreenWindow → 모니터 크기 적용
         state.suppress_size_present.set(true);
         // SAFETY: 스타일에서 창 프레임을 빼고 SWP_FRAMECHANGED로 커널에 커밋
         unsafe {
@@ -527,7 +506,6 @@ fn toggle_fullscreen(hwnd: HWND, state: &WinState) {
         }
         drop(curtain);
     } else {
-        // 커튼에 현재 전체화면 그림을 먼저 그려 모니터를 덮은 뒤 밑에서 복원
         let curtain = monitor_rect(hwnd).and_then(|r| {
             let (mw, mh) = ((r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32);
             if let Ok(mut app) = state.app.try_borrow_mut() {
@@ -572,7 +550,6 @@ fn toggle_fullscreen(hwnd: HWND, state: &WinState) {
                 SetWindowPlacement(hwnd, &wp);
             }
         }
-        // 복원 크기가 전체화면 크기와 같아 WM_SIZE가 오지 않은 경우에만 커튼 해제 전 출력 보장
         let cur_size = client_size(hwnd);
         if cur_size == prev_size {
             if let Ok(mut app) = state.app.try_borrow_mut() {
@@ -594,7 +571,6 @@ fn run_action(hwnd: HWND, state: &WinState, mut action: Option<WinAction>) {
             WinAction::Delete { permanent } => {
                 let path = state.app.try_borrow().ok().and_then(|a| a.active_file());
                 let Some(path) = path else { continue };
-                // 모달 대화상자/IFileOperation 동안 메인 창 메시지가 재진입하므로 차용 밖에서 호출
                 let result = win::delete_file(hwnd, &path, permanent);
                 if let Ok(mut app) = state.app.try_borrow_mut() {
                     app.finish_delete(&path, result);
@@ -603,7 +579,6 @@ fn run_action(hwnd: HWND, state: &WinState, mut action: Option<WinAction>) {
             WinAction::ContextMenu => {
                 let menu_state = state.app.try_borrow().ok().map(|a| a.menu_state());
                 let Some(menu_state) = menu_state else { continue };
-                // TrackPopupMenu 모달 루프 중 WM_PAINT/WM_APP 재진입 안전을 위해 차용 밖에서 호출
                 if let Some(cmd) = win::context_menu(hwnd, menu_state) {
                     action = state
                         .app
@@ -614,7 +589,6 @@ fn run_action(hwnd: HWND, state: &WinState, mut action: Option<WinAction>) {
             }
             WinAction::Preferences => {
                 let Some(prefs) = state.app.try_borrow().ok().map(|a| a.prefs()) else { continue };
-                // DialogBoxParamW 모달 대화상자 중 재진입 안전을 위해 차용 밖에서 호출
                 if let Some(p) = win::preferences(hwnd, prefs) {
                     let is_fs = state
                         .app
@@ -634,7 +608,6 @@ fn run_action(hwnd: HWND, state: &WinState, mut action: Option<WinAction>) {
     }
 }
 
-/// 처음 보일 때 첫 그림을 그린 상태로 띄움 (SW_SHOW/SW_SHOWMAXIMIZED가 직접 활성화).
 fn show_initial(hwnd: HWND, state: &WinState) {
     let (maximized, fullscreen) = {
         let Ok(mut app) = state.app.try_borrow_mut() else { return };
@@ -651,7 +624,6 @@ fn show_initial(hwnd: HWND, state: &WinState) {
     // SAFETY: 숨겨둔 창을 표시하고 활성화함
     unsafe { ShowWindow(hwnd, cmd) };
     if fullscreen {
-        // 시작부터 전체화면인 경우 창이 표시된 뒤 셸에 전체화면 창임을 알려 작업표시줄 아래로 내림
         taskbar_mark_fullscreen(state, hwnd, true);
     }
     if !maximized || fullscreen {
@@ -685,7 +657,6 @@ fn wait_for_messages(timer: Option<&WaitTimer>, wake: Option<Instant>) {
         return;
     }
     if let Some(t) = timer {
-        // 100ns 단위 음수 상대 시간 (최대 1시간으로 클램핑해 오버플로 방지)
         let intervals = (rem.min(Duration::from_secs(3600)).as_nanos() / 100).max(1) as i64;
         let due = -intervals;
         // SAFETY: 고해상도 대기 타이머 설정 후 입력 또는 타이머 만료까지 절전 대기
@@ -710,7 +681,6 @@ unsafe extern "system" fn wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if msg == WM_ERASEBKGND {
-        // 배경 브러시로 덮어쓰지 않아 깜빡임 방지
         return 1;
     }
     // SAFETY: GWLP_USERDATA는 창 초기화 완료 후 설정되고 WM_NCDESTROY에서 0으로 지워짐
@@ -748,7 +718,6 @@ unsafe extern "system" fn wnd_proc(
                 // SAFETY: 위 BeginPaint에 대응하는 EndPaint
                 unsafe { EndPaint(hwnd, &ps) };
                 if need_retry {
-                    // EndPaint 이후 무효화해야 다음 루프에서 누락 없이 다시 그림
                     // SAFETY: 유효한 HWND의 클라이언트 영역을 다시 무효화
                     unsafe { InvalidateRect(hwnd, null(), 0) };
                 }
@@ -776,7 +745,6 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_SIZE => {
             if wparam as u32 == SIZE_MINIMIZED {
-                // 최소화 상태에서 전환 타이머가 0×0 화면을 반복 무효화하지 않도록 종료
                 if let Ok(mut app) = state.app.try_borrow_mut() {
                     app.finish_zoom();
                     app.zoom_settle = None;
@@ -801,7 +769,6 @@ unsafe extern "system" fn wnd_proc(
                             app.settings.window_height = ch as f64 / scale;
                         }
                         if !app.is_waiting() && !state.suppress_size_present.get() {
-                            // 새 크기의 첫 합성 프레임부터 올바른 그림이 나오도록 즉시 동기 출력
                             present_now(hwnd, &mut app, cw, ch);
                         }
                     } else {
@@ -837,7 +804,6 @@ unsafe extern "system" fn wnd_proc(
             let r = unsafe { *(lparam as *const RECT) };
             let prev_size = client_size(hwnd);
             let is_fs = if let Ok(mut app) = state.app.try_borrow_mut() {
-                // 크기가 같아도 새 DPI로 오버레이가 다시 그려지도록 표시
                 app.dirty = true;
                 app.fullscreen
             } else {
@@ -857,7 +823,6 @@ unsafe extern "system" fn wnd_proc(
                     );
                 }
             }
-            // 크기가 변하지 않아 WM_SIZE가 오지 않은 경우에만 여기서 직접 출력
             let cur_size = client_size(hwnd);
             if let Ok(mut app) = state.app.try_borrow_mut() {
                 let (vw, vh) = decode_viewport(hwnd, cur_size.0, cur_size.1);
@@ -920,14 +885,12 @@ unsafe extern "system" fn wnd_proc(
             if let Ok(mut app) = state.app.try_borrow_mut() {
                 app.on_left_down(pos);
             }
-            // 차용 밖에서 캡처 설정 (WM_CAPTURECHANGED 동기 재진입 안전)
             // SAFETY: 창 밖 드래그 중에도 마우스 이벤트를 계속 받기 위해 캡처 설정
             unsafe { SetCapture(hwnd) };
             apply_cursor(state, true);
             0
         }
         WM_LBUTTONUP => {
-            // ReleaseCapture가 WM_CAPTURECHANGED를 동기 전송하므로 먼저 클릭/더블클릭을 확정
             if let Ok(mut app) = state.app.try_borrow_mut() {
                 app.on_left_up();
             }
@@ -957,7 +920,6 @@ unsafe extern "system" fn wnd_proc(
             const MK_CONTROL: usize = 0x0008;
             let mut batch = WheelBatch::new((wparam >> 16) as i16, (wparam & MK_CONTROL) != 0);
             let mut last_lp = lparam;
-            // 큐에 밀린 같은 Ctrl 상태의 WM_MOUSEWHEEL을 한 번에 합산해 백로그 방지
             // SAFETY: Win32 C 구조체 MSG는 0 초기화가 유효함
             let mut next: MSG = unsafe { std::mem::zeroed() };
             loop {
@@ -999,13 +961,11 @@ unsafe extern "system" fn wnd_proc(
                 apply_cursor(state, grabbing);
                 1
             } else {
-                // 창 테두리 리사이즈 커서 등은 Windows 기본 처리기에 맡김
                 // SAFETY: 클라이언트 영역 밖 커서 처리 위임
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
         }
         WM_CAPTURECHANGED => {
-            // 정상 WM_LBUTTONUP에서는 이미 left_button == Up이므로 last_click을 건드리지 않음
             if let Ok(mut app) = state.app.try_borrow_mut() {
                 if app.is_grabbing() {
                     app.reset_pointer();
@@ -1065,7 +1025,6 @@ unsafe extern "system" fn wnd_proc(
             }
         }
         WM_ENDSESSION => {
-            // 시스템 종료·로그오프 땐 WM_DESTROY 없이 프로세스가 끝나므로 여기서 설정 저장
             if wparam != 0 {
                 if let Ok(mut app) = state.app.try_borrow_mut() {
                     // SAFETY: 유효한 HWND의 최대화 여부 조회
@@ -1104,8 +1063,6 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
-/// 이미 떠 있는 뷰어 창에 파일을 넘기고 앞으로 가져옴. 넘겼으면 true (이 프로세스는 창 없이 종료).
-// shortcut: 동시에 여러 개가 처음 실행되면 각자 창을 띄움, 문제되면 named mutex로 첫 인스턴스를 정함
 fn send_to_running(path: &Path) -> bool {
     let class = w(MAIN_CLASS);
     // SAFETY: 클래스 이름으로 최상위 창만 찾음
@@ -1113,7 +1070,6 @@ fn send_to_running(path: &Path) -> bool {
     if hwnd == 0 {
         return false;
     }
-    // 받는 프로세스의 현재 폴더가 다르므로 절대 경로로 보냄
     let Ok(abs) = std::path::absolute(path) else { return false };
     let wide: Vec<u16> = abs.as_os_str().encode_wide().collect();
     let cds = COPYDATASTRUCT {
@@ -1134,7 +1090,6 @@ fn send_to_running(path: &Path) -> bool {
             &mut result,
         )
     };
-    // 시작 중이라 아직 받을 준비가 안 된 창 등은 0을 돌려줌 → 새 창으로 엶
     if sent == 0 || result == 0 {
         return false;
     }
@@ -1184,14 +1139,14 @@ pub fn run() {
 
     let wc = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
-        style: 0, // 자체 더블클릭 판정 유지(CS_DBLCLKS 미사용), WM_SIZE에서 직접 전체 렌더
+        style: 0,
         lpfnWndProc: Some(wnd_proc),
         cbClsExtra: 0,
         cbWndExtra: 0,
         hInstance: hinstance,
         hIcon: icon_big,
         hCursor: cursor_arrow,
-        hbrBackground: 0, // 배경 브러시 없음 (깜빡임 방지)
+        hbrBackground: 0,
         lpszMenuName: null(),
         lpszClassName: class_name.as_ptr(),
         hIconSm: icon_sm,
@@ -1199,7 +1154,6 @@ pub fn run() {
     // SAFETY: 유효한 WNDCLASSEXW로 메인 창 클래스 등록
     assert_ne!(unsafe { RegisterClassExW(&wc) }, 0, "RegisterClassExW failed");
 
-    // 전체화면 전환 커튼 창용 클래스 1회 등록 (App 차용과 무관한 DefWindowProcW 전용)
     let curtain_name = w(CURTAIN_CLASS);
     let curtain_wc = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -1233,9 +1187,8 @@ pub fn run() {
     let (init_x, init_y, win_w, win_h, want_max, want_fs, init_theme) = {
         let mut app = state.app.borrow_mut();
         let cfg = &mut app.settings;
-        // 저장된 위치가 현재 연결된 모니터 안에 있을 때만 사용 (모니터를 뺀 경우 화면 밖에 뜨지 않게)
         let pos = cfg.window_x.zip(cfg.window_y).filter(|&(x, y)| {
-            let pt = POINT { x: x + 100, y: y + 20 }; // 제목줄 근처 한 점
+            let pt = POINT { x: x + 100, y: y + 20 };
             // SAFETY: 화면 좌표에 해당하는 모니터 존재 여부만 조회
             unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONULL) != 0 }
         });
@@ -1249,7 +1202,6 @@ pub fn run() {
         (ix, iy, cfg.window_width, cfg.window_height, cfg.maximized, cfg.fullscreen, cfg.theme)
     };
 
-    // 초기 생성 시 대략적인 외곽 크기 (생성 직후 창 DPI로 정확히 맞춤)
     // SAFETY: 시스템 DPI 조회
     let sys_dpi = unsafe { GetDpiForSystem() }.max(96);
     let title = w("rustimgview");
@@ -1285,10 +1237,8 @@ pub fn run() {
     unsafe { ImmAssociateContextEx(hwnd, 0, 0) };
     // SAFETY: 탐색기 등에서 창으로 파일 드래그앤드롭 허용
     unsafe { DragAcceptFiles(hwnd, 1) };
-    // 첫 표시 전 제목줄 테마 적용
     apply_titlebar_theme(hwnd, init_theme, Some(&state.dark_titlebar));
 
-    // 실제 배치된 모니터의 DPI에 맞춰 클라이언트 크기 정확히 조정
     let scale = dpi_scale(hwnd);
     let dpi = (scale * 96.0).round() as u32;
     let mut exact_rect = RECT {
@@ -1315,7 +1265,6 @@ pub fn run() {
         );
     }
 
-    // 시작부터 전체화면이면 일반 상태 placement를 먼저 저장한 뒤 숨긴 채로 borderless 전환
     if want_fs {
         // SAFETY: Win32 C 구조체 WINDOWPLACEMENT는 0 초기화가 유효함
         let mut wp: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
@@ -1360,7 +1309,6 @@ pub fn run() {
         }
     }
 
-    // 초기 배치 완료 후 state 연결 및 뷰포트·제목 동기화
     {
         let mut app = state.app.borrow_mut();
         app.hwnd = hwnd;
@@ -1373,11 +1321,9 @@ pub fn run() {
     // SAFETY: state_ptr은 이벤트 루프가 끝날 때까지 살아 있으며 WM_NCDESTROY에서 0으로 해제됨
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize) };
     hwnd_wake.store(hwnd, Ordering::Release);
-    // 창 생성 전 이미 채널에 도착한 로더 결과를 깨움
     // SAFETY: 유효한 HWND에 빈 깨우기 메시지 게시
     unsafe { PostMessageW(hwnd, WM_APP, 0, 0) };
 
-    // ───────────── 이벤트 루프 ─────────────
     let timer = WaitTimer::new();
     // SAFETY: state_ptr은 루프 종료 후 아래에서 Box::from_raw로 회수할 때까지 유효함
     let state_ref = unsafe { &*state_ptr };

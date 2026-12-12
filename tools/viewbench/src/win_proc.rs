@@ -52,8 +52,6 @@ pub fn query_qpc_freq() -> i64 {
     f.max(1)
 }
 
-/// Calibrate QPC against GetSystemTimePreciseAsFileTime by bracketing multiple samples
-/// and choosing the tightest QPC interval.
 pub fn calibrate_clock_anchor() -> ClockAnchor {
     let qpc_freq = query_qpc_freq();
     let mut best_span = i64::MAX;
@@ -129,7 +127,6 @@ impl Drop for SpawnedViewer {
     }
 }
 
-/// Launch viewer via CreateProcessW and compute t0 on the QPC timeline from GetProcessTimes.
 pub fn spawn_viewer(
     viewer_exe: &Path,
     target_path: &Path,
@@ -190,7 +187,6 @@ pub fn spawn_viewer(
     })
 }
 
-/// Enumerate all PIDs whose executable filename matches `exe_name` (case-insensitive).
 pub fn list_pids_by_exe_name(exe_name: &str) -> Vec<u32> {
     let target_lower = exe_name.to_ascii_lowercase();
     let mut pids = Vec::new();
@@ -223,8 +219,6 @@ pub fn list_pids_by_exe_name(exe_name: &str) -> Vec<u32> {
     pids
 }
 
-/// Sum WorkingSet, PeakWorkingSet, and PrivateUsage (PROCESS_MEMORY_COUNTERS_EX) across all
-/// processes sharing `exe_name`.
 pub fn sample_memory_by_exe_name(exe_name: &str) -> MemSample {
     const MIB: f64 = 1024.0 * 1024.0;
     let mut ws: u64 = 0;
@@ -267,8 +261,6 @@ pub fn sample_memory_by_exe_name(exe_name: &str) -> MemSample {
     }
 }
 
-/// Gracefully close all windows of processes matching `exe_name` with WM_CLOSE.
-/// If any process remains alive after `grace_ms` (default 3000ms), force-terminate them.
 pub fn close_viewer_gracefully(exe_name: &str, grace_ms: u64) {
     let pids = list_pids_by_exe_name(exe_name);
     if pids.is_empty() {
@@ -295,7 +287,6 @@ pub fn close_viewer_gracefully(exe_name: &str, grace_ms: u64) {
         thread::sleep(Duration::from_millis(25));
     }
 
-    // Force terminate any stubborn remaining processes.
     for pid in list_pids_by_exe_name(exe_name) {
         if let Ok(h) = unsafe { OpenProcess(PROCESS_TERMINATE, false, pid) } {
             unsafe {

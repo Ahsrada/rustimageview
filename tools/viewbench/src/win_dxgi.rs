@@ -23,15 +23,12 @@ pub struct DesktopDuplicator {
     context: ID3D11DeviceContext,
     output1: IDXGIOutput1,
     dupl: IDXGIOutputDuplication,
-    /// Desktop coordinates of this output in physical screen space.
     output_rect: Rect,
     staging: Option<(ID3D11Texture2D, u32, u32, DXGI_FORMAT)>,
     move_buf: Vec<DXGI_OUTDUPL_MOVE_RECT>,
     dirty_buf: Vec<RECT>,
 }
 
-/// RAII guard for a frame acquired from IDXGIOutputDuplication. Automatically releases the frame
-/// when dropped.
 pub struct AcquiredFrame<'a> {
     dupl: &'a mut DesktopDuplicator,
     desktop_tex: ID3D11Texture2D,
@@ -42,7 +39,6 @@ pub struct AcquiredFrame<'a> {
 }
 
 impl<'a> AcquiredFrame<'a> {
-    /// QPC timestamp of the last DWM present included in this frame (0 if mouse-only update).
     pub fn last_present_time(&self) -> i64 {
         self.last_present_time
     }
@@ -55,9 +51,6 @@ impl<'a> AcquiredFrame<'a> {
         self.dupl.output_rect
     }
 
-    /// True if any dirty rect or move destination rect intersects `screen_rect`.
-    /// If DWM presented without rect metadata (e.g. initial full-desktop frame), returns true
-    /// as long as `screen_rect` intersects this monitor output.
     pub fn overlaps_screen_rect(&self, screen_rect: Rect) -> bool {
         if !screen_rect.intersects(&self.dupl.output_rect) {
             return false;
@@ -69,8 +62,6 @@ impl<'a> AcquiredFrame<'a> {
         overlaps_any(local, &self.dirty_rects, &self.move_dst_rects)
     }
 
-    /// Copy only the small `patch_screen_rect` (clipped to this output) via a staging texture
-    /// into a tightly packed BGRA8 buffer (`w * h * 4` bytes).
     pub fn read_patch_screen_rect(&mut self, patch_screen_rect: Rect) -> Result<Vec<u8>, String> {
         let clipped = patch_screen_rect
             .intersection(&self.dupl.output_rect)
@@ -148,8 +139,6 @@ impl Drop for AcquiredFrame<'_> {
 }
 
 impl DesktopDuplicator {
-    /// Initialize DXGI Desktop Duplication on the monitor output containing `point` (or the
-    /// first attached desktop output if `point` is not inside any output).
     pub fn new_for_point(point: (i32, i32)) -> Result<Self, String> {
         let factory: IDXGIFactory1 = unsafe {
             CreateDXGIFactory1().map_err(|e| format!("CreateDXGIFactory1 failed: {e}"))?
@@ -296,9 +285,6 @@ impl DesktopDuplicator {
         Ok(tex)
     }
 
-    /// Acquire the next desktop frame, waiting up to `timeout_ms`.
-    /// Returns `Ok(None)` on `DXGI_ERROR_WAIT_TIMEOUT`.
-    /// Automatically recovers once from `DXGI_ERROR_ACCESS_LOST`.
     pub fn acquire_next(&mut self, timeout_ms: u32) -> Result<Option<AcquiredFrame<'_>>, String> {
         let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
@@ -397,7 +383,6 @@ impl DesktopDuplicator {
         }))
     }
 
-    /// Drain queued frames without blocking (up to 16 frames).
     pub fn drain(&mut self) {
         for _ in 0..16 {
             match self.acquire_next(0) {

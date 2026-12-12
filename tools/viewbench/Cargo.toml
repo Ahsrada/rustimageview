@@ -29,4 +29,3 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
-# panic = "unwind" 유지: 패닉 시에도 창 애니메이션 설정 복원 보장

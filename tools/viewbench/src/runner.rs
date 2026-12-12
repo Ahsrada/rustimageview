@@ -31,7 +31,6 @@ struct FirstDisplayCapture {
     last_patch: Option<Vec<u8>>,
 }
 
-/// Wait for the viewer's client area to render real content and remain stable for 1000ms.
 fn wait_first_display(
     dupl: &mut DesktopDuplicator,
     exe_name: &str,
@@ -58,7 +57,6 @@ fn wait_first_display(
         let current_output_rect = dupl.output_rect();
         let maybe_frame = dupl.acquire_next(wait_ms)?;
 
-        // Always try to discover the main window if we don't have it yet (or it was recreated).
         if hwnd.is_none_or(|h| !is_window_valid(h)) {
             let mut pids = list_pids_by_exe_name(exe_name);
             if !pids.contains(&spawned_pid) {
@@ -67,7 +65,6 @@ fn wait_first_display(
             hwnd = find_main_window(&pids);
         }
 
-        // If the window opened on a different monitor, switch DXGI duplicator to that monitor.
         if !monitor_checked
             && let Some(h) = hwnd
             && let Some(client) = get_client_rect_screen(h)
@@ -124,7 +121,6 @@ fn wait_first_display(
     })
 }
 
-/// Drain frames for `duration_ms`, updating `baseline_patch` if the client area changes.
 fn settle_and_refresh_patch(
     dupl: &mut DesktopDuplicator,
     hwnd: HWND,
@@ -202,7 +198,6 @@ fn run_page_turns(
         if !focus_window(hwnd, last_click) {
             eprintln!("warning: {label} page {page_idx}: focus lost before SendInput");
         }
-        // Drain any stale frames right before SendInput.
         settle_and_refresh_patch(dupl, hwnd, 0, baseline_patch);
 
         let send_qpc = send_right_arrow()?;
@@ -320,7 +315,6 @@ pub fn run_benchmark(args: &Args) -> Result<(), String> {
     let targets = filter_targets(default_targets(args.pages), &args.only);
     validate_targets(&data_abs, &targets)?;
 
-    // Disable Windows window animations for the entire benchmark; restored on Drop/Ctrl+C/panic.
     let _anim_guard = AnimGuard::disable_for_benchmark()?;
     let mut dupl = DesktopDuplicator::new_for_point((TARGET_WIN_X, TARGET_WIN_Y))?;
     let mut last_click: Option<Instant> = None;
@@ -349,7 +343,6 @@ pub fn run_benchmark(args: &Args) -> Result<(), String> {
             thread::sleep(Duration::from_millis(250));
             dupl.drain();
 
-            // Re-calibrate clock anchor per run to prevent any long-run NTP/QPC drift.
             let anchor = calibrate_clock_anchor();
             let spawned = spawn_viewer(&viewer_abs, &target_path, &anchor)?;
             let mut capture = wait_first_display(
@@ -362,8 +355,6 @@ pub fn run_benchmark(args: &Args) -> Result<(), String> {
             )?;
 
             if run == 0 {
-                // Warmup run: place window to (100,100) 1280x900, let viewer absorb resize,
-                // warm page cache, then close gracefully with WM_CLOSE so viewer saves size.
                 if let Some(h) = capture.hwnd {
                     place_window(h, TARGET_WIN_X, TARGET_WIN_Y, TARGET_WIN_W, TARGET_WIN_H);
                     if !dupl.output_rect().contains_point(TARGET_WIN_X + 100, TARGET_WIN_Y + 100) {
@@ -387,7 +378,6 @@ pub fn run_benchmark(args: &Args) -> Result<(), String> {
                 continue;
             }
 
-            // Measured run (1..=runs): NEVER force-resize; inspect actual window geometry only.
             let win_rect: Option<Rect> = capture.hwnd.and_then(get_window_rect);
             let win_size_warn = win_rect.and_then(|r| {
                 size_warning(r, TARGET_WIN_W, TARGET_WIN_H, WIN_SIZE_TOLERANCE_PX)

@@ -1,21 +1,16 @@
 #!/usr/bin/env python3
-"""아이콘 생성: SVG 작성 → rsvg-convert로 크기별 PNG → PNG를 담은 ICO.
-필요: rsvg-convert, Noto Sans 글꼴. 결과물(.ico)은 저장소에 커밋되어 있어
-빌드에는 필요 없음. 디자인을 바꿀 때만 실행:  python3 assets/icons/gen.py
-"""
 import os
 import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FONT = "Noto Sans, Liberation Sans, sans-serif"
-PURPLE = ("#a78bfa", "#6d28d9", "#3b0764")  # 밝음, 기본, 어두움
-RUST = "#f74c00"  # Rust 로고 주황
+PURPLE = ("#a78bfa", "#6d28d9", "#3b0764")
+RUST = "#f74c00"
 
 IMAGE_EXTS = ["jpg", "png", "gif", "webp", "avif", "jxl", "bmp", "tiff", "ico", "tga",
               "dds", "exr", "hdr", "pnm", "qoi", "svg", "heic"]
 ARCHIVE_EXTS = ["cbz", "cb7", "cbt"]
 
-# 본체 아이콘: 보라 그라데이션 + 사진 프레임(산, Rust 주황 해) + R'Img
 def app_svg(text: bool) -> str:
     frame_y, frame_h = (40, 120) if text else (52, 152)
     mtn_base = frame_y + frame_h - 10
@@ -36,7 +31,6 @@ def app_svg(text: bool) -> str:
   {t}
 </svg>'''
 
-# 포맷 아이콘: 직사각형 프레임 안에 확장자명 (만화 압축파일은 Rust 주황 프레임)
 def ext_svg(ext: str, color: str) -> str:
     size = {3: 70, 4: 50}.get(len(ext), 70)
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
@@ -51,13 +45,12 @@ def ext_svg(ext: str, color: str) -> str:
 
 
 def write_ico(pngs, out):
-    """크기별 PNG를 그대로 담은 ICO (Vista+ 지원). BMP로 넣으면 아이콘 하나가 ~370KB라 exe가 커짐."""
     import struct
     head = struct.pack("<HHH", 0, 1, len(pngs))
     offset = 6 + 16 * len(pngs)
     entries, data = b"", b""
     for png in pngs:
-        w, h = struct.unpack(">II", png[16:24])  # IHDR
+        w, h = struct.unpack(">II", png[16:24])
         entries += struct.pack("<BBBBHHII", w % 256, h % 256, 0, 0, 1, 32, len(png), offset + len(data))
         data += png
     with open(out, "wb") as f:
@@ -65,7 +58,6 @@ def write_ico(pngs, out):
 
 
 def render(svgs_by_size, out_ico):
-    """svgs_by_size: [(크기 목록, svg 문자열)] → 크기별 PNG를 모아 ICO 하나로"""
     pngs = []
     for sizes, svg in svgs_by_size:
         data = svg.encode("utf-8")
@@ -81,7 +73,6 @@ def render(svgs_by_size, out_ico):
 def main():
     out = os.path.join(HERE, "out")
     os.makedirs(out, exist_ok=True)
-    # 작은 크기에선 글자가 뭉개지므로 글자 없는 버전 사용
     render([([16, 24, 32], app_svg(False)), ([48, 64, 128, 256], app_svg(True))], os.path.join(out, "app.ico"))
     for ext in IMAGE_EXTS + ARCHIVE_EXTS:
         color = RUST if ext in ARCHIVE_EXTS else PURPLE[1]

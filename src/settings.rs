@@ -1,28 +1,20 @@
-//! 실행 파일과 같은 폴더의 settings.json (포터블: 설정이 exe와 함께 다님)
-
 #[cfg(windows)]
 use std::path::PathBuf;
 
 pub struct Settings {
-    /// 일반(최대화/전체화면 아닌) 상태의 크기, 논리 픽셀
     pub window_width: f64,
     pub window_height: f64,
-    /// 일반 상태의 위치, 물리 픽셀
     pub window_x: Option<i32>,
     pub window_y: Option<i32>,
     pub maximized: bool,
     pub fullscreen: bool,
-    /// 마지막 종료 때 그림 영역 크기, 물리 픽셀 (창이 뜨기 전 큰 JPEG 축소 크기 추정용)
     pub view_width: Option<u32>,
     pub view_height: Option<u32>,
     pub show_info: bool,
     pub show_exif: bool,
-    /// true: 휠 = 확대/축소, Ctrl+휠 = 이동 / false: 반대
     pub wheel_zoom: bool,
     pub reset_zoom_on_navigation: bool,
-    /// 제목줄 테마: 0=시스템(기본), 1=라이트, 2=다크
     pub theme: u8,
-    /// 실행 중인 뷰어가 있어도 새 창으로 열기 (false: 기존 창에서 열기)
     pub open_in_new_window: bool,
 }
 
@@ -83,7 +75,6 @@ impl Settings {
         }
     }
 
-    /// 쓰기 실패(읽기 전용 폴더 등)는 무시: 다음 실행에 기본값을 쓸 뿐
     #[cfg(windows)]
     pub fn save(&self) {
         if let Some(p) = path() {
@@ -116,7 +107,6 @@ impl Settings {
     }
 }
 
-// shortcut: 숫자/불리언 값만 읽는 최소 파서, 문자열/중첩 설정이 생기면 serde_json으로 교체
 fn value<'a>(s: &'a str, key: &str) -> Option<&'a str> {
     let rest = &s[s.find(&format!("\"{key}\""))? + key.len() + 2..];
     Some(rest.trim_start().strip_prefix(':')?.trim_start())
