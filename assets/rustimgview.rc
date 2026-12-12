@@ -25,7 +25,7 @@
 21 ICON "icons/out/heic.ico"
 
 // Preferences dialog. Checkbox IDs 1000.. follow ASSOC_GROUPS order in src/source.rs.
-100 DIALOGEX 0, 0, 268, 300
+100 DIALOGEX 0, 0, 268, 316
 STYLE DS_MODALFRAME | DS_CENTER | DS_SHELLFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "rustimgview 환경설정"
 FONT 9, "Segoe UI"
@@ -60,9 +60,10 @@ BEGIN
     AUTORADIOBUTTON "시스템", 913, 12, 252, 66, 11, WS_GROUP | WS_TABSTOP
     AUTORADIOBUTTON "라이트", 914, 82, 252, 66, 11
     AUTORADIOBUTTON "다크", 915, 152, 252, 66, 11
-    PUSHBUTTON "모두 선택", 900, 10, 274, 48, 14, WS_GROUP
-    PUSHBUTTON "모두 해제", 901, 62, 274, 48, 14
-    PUSHBUTTON "기본 앱 설정", 902, 114, 274, 54, 14
-    DEFPUSHBUTTON "적용", 1, 172, 274, 42, 14
-    PUSHBUTTON "취소", 2, 218, 274, 42, 14
+    AUTOCHECKBOX "이미 열린 창이 있어도 새 창으로 열기 (끄면 열린 창에서 엶)", 916, 12, 270, 248, 11, WS_GROUP | WS_TABSTOP
+    PUSHBUTTON "모두 선택", 900, 10, 290, 48, 14, WS_GROUP
+    PUSHBUTTON "모두 해제", 901, 62, 290, 48, 14
+    PUSHBUTTON "기본 앱 설정", 902, 114, 290, 54, 14
+    DEFPUSHBUTTON "적용", 1, 172, 290, 42, 14
+    PUSHBUTTON "취소", 2, 218, 290, 42, 14
 END

@@ -8,8 +8,8 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{GlobalFree, HANDLE, HWND, LPARAM, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CBM_INIT, CreateDIBitmap, DIB_RGB_COLORS, DeleteObject, GetDC,
-    RGBQUAD, ReleaseDC,
+    CBM_INIT, CreateDIBitmap, DIB_RGB_COLORS, DeleteObject, GetDC,
+    ReleaseDC,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -33,11 +33,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::source::ASSOC_GROUPS;
+use crate::window::{bitmap_info, w};
 use crate::{Zoom, decode::Decoded};
-
-fn w(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 // ───────────── 우클릭 메뉴 ─────────────
 
@@ -234,32 +231,12 @@ fn file_clipboard(path: &Path, effect: u32) -> io::Result<[ClipboardBlock; 2]> {
     ])
 }
 
-fn bitmap_info(w: i32, h: i32) -> BITMAPINFO {
-    let header = BITMAPINFOHEADER {
-        biSize: size_of::<BITMAPINFOHEADER>() as u32,
-        biWidth: w,
-        biHeight: -h,
-        biPlanes: 1,
-        biBitCount: 32,
-        biCompression: BI_RGB,
-        biSizeImage: 0,
-        biXPelsPerMeter: 0,
-        biYPelsPerMeter: 0,
-        biClrUsed: 0,
-        biClrImportant: 0,
-    };
-    BITMAPINFO {
-        bmiHeader: header,
-        bmiColors: [RGBQUAD { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbReserved: 0 }],
-    }
-}
-
 fn image_clipboard(hwnd: HWND, w: u32, h: u32, pixels: &[u32]) -> io::Result<ClipboardBlock> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid clipboard bitmap dimensions");
-    if w == 0 || h == 0 || u64::from(w) * u64::from(h) != pixels.len() as u64 {
+    if w == 0 || h == 0 || w > i32::MAX as u32 || h > i32::MAX as u32 || u64::from(w) * u64::from(h) != pixels.len() as u64 {
         return Err(invalid());
     }
-    let info = bitmap_info(i32::try_from(w).map_err(|_| invalid())?, i32::try_from(h).map_err(|_| invalid())?);
+    let info = bitmap_info(w, h);
     // SAFETY: 각 줄은 32비트 픽셀이며 위에서 버퍼가 헤더의 크기와 일치하는지 확인함.
     let bitmap = unsafe {
         let dc = GetDC(hwnd);
@@ -502,22 +479,44 @@ const ID_THEME_SYSTEM: i32 = 913;
 const ID_THEME_LIGHT: i32 = 914;
 const ID_THEME_DARK: i32 = 915;
 
-fn pack_view_options(wheel_zoom: bool, reset_zoom: bool, theme: u8) -> isize {
-    wheel_zoom as isize | ((reset_zoom as isize) << 1) | ((theme.min(2) as isize) << 2)
+const ID_NEW_WINDOW: i32 = 916;
+
+/// 환경설정 대화상자에서 고르는 보기 옵션
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Prefs {
+    pub wheel_zoom: bool,
+    pub reset_zoom: bool,
+    /// 0=시스템, 1=라이트, 2=다크
+    pub theme: u8,
+    pub new_window: bool,
 }
 
-fn unpack_view_options(options: isize) -> (bool, bool, u8) {
-    let theme = ((options >> 2) & 3) as u8;
-    (options & 1 != 0, options & 2 != 0, if theme <= 2 { theme } else { 0 })
+impl Prefs {
+    /// 대화상자 인자/반환값(isize)으로 주고받기 위한 비트 묶음
+    fn pack(self) -> isize {
+        self.wheel_zoom as isize
+            | ((self.reset_zoom as isize) << 1)
+            | ((self.theme.min(2) as isize) << 2)
+            | ((self.new_window as isize) << 4)
+    }
+
+    fn unpack(v: isize) -> Self {
+        let theme = ((v >> 2) & 3) as u8;
+        Prefs {
+            wheel_zoom: v & 1 != 0,
+            reset_zoom: v & 2 != 0,
+            theme: if theme <= 2 { theme } else { 0 },
+            new_window: v & 16 != 0,
+        }
+    }
 }
 
-/// 환경설정 대화상자. 적용하면 (휠 확대, 장 이동 시 줌 초기화, 테마), 취소하면 None.
-pub fn preferences(hwnd: HWND, wheel_zoom: bool, reset_zoom: bool, theme: u8) -> Option<(bool, bool, u8)> {
-    let selected = pack_view_options(wheel_zoom, reset_zoom, theme);
+/// 환경설정 대화상자. 적용하면 고른 옵션, 취소하면 None.
+pub fn preferences(hwnd: HWND, prefs: Prefs) -> Option<Prefs> {
     // SAFETY: 인스턴스 0은 현재 exe에 포함된 리소스를 사용함
-    let r = unsafe { DialogBoxParamW(0, 100 as _, hwnd, Some(dlg_proc), selected) };
+    let r = unsafe { DialogBoxParamW(0, 100 as _, hwnd, Some(dlg_proc), prefs.pack()) };
     // 0은 취소, -1은 대화상자 생성 실패.
-    (1..=12).contains(&r).then(|| unpack_view_options(r - 1))
+    (r > 0).then(|| Prefs::unpack(r - 1))
 }
 
 unsafe extern "system" fn dlg_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
@@ -531,17 +530,18 @@ unsafe extern "system" fn dlg_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
     match msg {
         WM_INITDIALOG => {
             set_all(&|i| is_registered(ASSOC_GROUPS[i].1[0]));
-            let (wheel_zoom, reset_zoom, theme) = unpack_view_options(lp);
-            let theme_id = match theme {
+            let p = Prefs::unpack(lp);
+            let theme_id = match p.theme {
                 1 => ID_THEME_LIGHT,
                 2 => ID_THEME_DARK,
                 _ => ID_THEME_SYSTEM,
             };
             // SAFETY: h는 이 대화상자
             unsafe {
-                CheckDlgButton(h, if wheel_zoom { ID_WHEEL_ZOOM } else { ID_WHEEL_NAV }, BST_CHECKED);
-                CheckDlgButton(h, ID_RESET_ZOOM, if reset_zoom { BST_CHECKED } else { BST_UNCHECKED });
+                CheckDlgButton(h, if p.wheel_zoom { ID_WHEEL_ZOOM } else { ID_WHEEL_NAV }, BST_CHECKED);
+                CheckDlgButton(h, ID_RESET_ZOOM, if p.reset_zoom { BST_CHECKED } else { BST_UNCHECKED });
                 CheckDlgButton(h, theme_id, BST_CHECKED);
+                CheckDlgButton(h, ID_NEW_WINDOW, if p.new_window { BST_CHECKED } else { BST_UNCHECKED });
             }
             1
         }
@@ -549,21 +549,24 @@ unsafe extern "system" fn dlg_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             match (wp & 0xFFFF) as i32 {
                 1 => {
                     // SAFETY: h는 이 대화상자
-                    let (wheel_zoom, reset_zoom, theme) = unsafe {
-                        let wz = IsDlgButtonChecked(h, ID_WHEEL_ZOOM) == BST_CHECKED;
-                        let rz = IsDlgButtonChecked(h, ID_RESET_ZOOM) == BST_CHECKED;
-                        let th = if IsDlgButtonChecked(h, ID_THEME_LIGHT) == BST_CHECKED {
-                            1
-                        } else if IsDlgButtonChecked(h, ID_THEME_DARK) == BST_CHECKED {
-                            2
-                        } else {
-                            0
-                        };
-                        (wz, rz, th)
+                    let p = unsafe {
+                        let on = |id| IsDlgButtonChecked(h, id) == BST_CHECKED;
+                        Prefs {
+                            wheel_zoom: on(ID_WHEEL_ZOOM),
+                            reset_zoom: on(ID_RESET_ZOOM),
+                            theme: if on(ID_THEME_LIGHT) {
+                                1
+                            } else if on(ID_THEME_DARK) {
+                                2
+                            } else {
+                                0
+                            },
+                            new_window: on(ID_NEW_WINDOW),
+                        }
                     };
                     apply(h);
                     // SAFETY: 모달 대화상자 종료
-                    unsafe { EndDialog(h, 1 + pack_view_options(wheel_zoom, reset_zoom, theme)) };
+                    unsafe { EndDialog(h, 1 + p.pack()) };
                 }
                 2 => unsafe {
                     EndDialog(h, 0);

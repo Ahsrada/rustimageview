@@ -22,6 +22,8 @@ pub struct Settings {
     pub reset_zoom_on_navigation: bool,
     /// 제목줄 테마: 0=시스템(기본), 1=라이트, 2=다크
     pub theme: u8,
+    /// 실행 중인 뷰어가 있어도 새 창으로 열기 (false: 기존 창에서 열기)
+    pub open_in_new_window: bool,
 }
 
 impl Default for Settings {
@@ -40,6 +42,7 @@ impl Default for Settings {
             wheel_zoom: true,
             reset_zoom_on_navigation: false,
             theme: 0,
+            open_in_new_window: false,
         }
     }
 }
@@ -76,6 +79,7 @@ impl Settings {
                 .filter(|&v| (0.0..=2.0).contains(&v) && v.fract() == 0.0)
                 .map(|v| v as u8)
                 .unwrap_or(d.theme),
+            open_in_new_window: flag(s, "open_in_new_window").unwrap_or(d.open_in_new_window),
         }
     }
 
@@ -97,7 +101,7 @@ impl Settings {
             _ => String::new(),
         };
         format!(
-            "{{\n  \"window_width\": {},\n  \"window_height\": {},\n{pos}{view}  \"maximized\": {},\n  \"fullscreen\": {},\n  \"show_info\": {},\n  \"show_exif\": {},\n  \"wheel_zoom\": {},\n  \"reset_zoom_on_navigation\": {},\n  \"theme\": {}\n}}\n",
+            "{{\n  \"window_width\": {},\n  \"window_height\": {},\n{pos}{view}  \"maximized\": {},\n  \"fullscreen\": {},\n  \"show_info\": {},\n  \"show_exif\": {},\n  \"wheel_zoom\": {},\n  \"reset_zoom_on_navigation\": {},\n  \"theme\": {},\n  \"open_in_new_window\": {}\n}}\n",
             self.window_width.round(),
             self.window_height.round(),
             self.maximized,
@@ -107,6 +111,7 @@ impl Settings {
             self.wheel_zoom,
             self.reset_zoom_on_navigation,
             self.theme.min(2),
+            self.open_in_new_window,
         )
     }
 }
@@ -181,6 +186,15 @@ mod tests {
         assert_eq!(Settings::from_json(r#"{"theme": 3}"#).theme, 0);
         assert_eq!(Settings::from_json(r#"{"theme": -1}"#).theme, 0);
         assert_eq!(Settings::from_json(r#"{"theme": 1.5}"#).theme, 0);
+    }
+
+    #[test]
+    fn open_in_new_window_defaults_off_and_round_trips() {
+        use super::Settings;
+
+        assert!(!Settings::from_json("{}").open_in_new_window);
+        let saved = Settings { open_in_new_window: true, ..Settings::default() };
+        assert!(Settings::from_json(&saved.to_json()).open_in_new_window);
     }
 
     #[test]

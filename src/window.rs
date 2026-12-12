@@ -2,8 +2,8 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, mpsc};
@@ -23,6 +23,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     MonitorFromWindow, PAINTSTRUCT, RGBQUAD, ReleaseDC, ScreenToClient, SelectObject,
     SetDIBitsToDevice, ValidateRect,
 };
+use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, SetWaitableTimer,
@@ -38,7 +39,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_STYLE,
+    CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
+    GWL_STYLE, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow, WM_COPYDATA,
+    WM_ENDSESSION,
     GWLP_USERDATA, GetClientRect, GetSystemMetrics, GetWindowLongPtrW, GetWindowPlacement,
     GetWindowRect, HCURSOR, HTCLIENT, HWND_TOP, IDC_ARROW, IDC_SIZEALL, IMAGE_ICON, IsIconic,
     IsZoomed, LR_DEFAULTSIZE, LR_SHARED, LoadCursorW, LoadImageW, MSG, MWMO_INPUTAVAILABLE,
@@ -58,7 +61,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::app::{App, EventProxy, TickResult, UserEvent, WinAction};
 use crate::{WheelBatch, should_skip_repeat_key, win};
 
+const MAIN_CLASS: &str = "rustimgview_window";
 const CURTAIN_CLASS: &str = "rustimgview_curtain";
+/// 다른 실행 인스턴스가 "이 파일 열기"를 보낼 때 쓰는 WM_COPYDATA 식별값 ("RIV1")
+const COPYDATA_OPEN: usize = 0x5249_5631;
 const NORMAL_STYLE: u32 = WS_OVERLAPPEDWINDOW | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
 const NORMAL_EX_STYLE: u32 = WS_EX_WINDOWEDGE | WS_EX_APPWINDOW;
 
@@ -391,7 +397,7 @@ fn apply_cursor(state: &WinState, grabbing: bool) {
     unsafe { SetCursor(if grabbing { state.cursor_grab } else { state.cursor_arrow }) };
 }
 
-fn bitmap_info(ww: u32, wh: u32) -> BITMAPINFO {
+pub fn bitmap_info(ww: u32, wh: u32) -> BITMAPINFO {
     BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -607,24 +613,19 @@ fn run_action(hwnd: HWND, state: &WinState, mut action: Option<WinAction>) {
                 }
             }
             WinAction::Preferences => {
-                let opts = state.app.try_borrow().ok().map(|a| {
-                    (a.settings.wheel_zoom, a.settings.reset_zoom_on_navigation, a.settings.theme)
-                });
-                let Some((wheel_zoom, reset_zoom, theme)) = opts else { continue };
+                let Some(prefs) = state.app.try_borrow().ok().map(|a| a.prefs()) else { continue };
                 // DialogBoxParamW 모달 대화상자 중 재진입 안전을 위해 차용 밖에서 호출
-                if let Some((wz, rz, new_theme)) =
-                    win::preferences(hwnd, wheel_zoom, reset_zoom, theme)
-                {
+                if let Some(p) = win::preferences(hwnd, prefs) {
                     let is_fs = state
                         .app
                         .try_borrow_mut()
                         .ok()
                         .map(|mut app| {
-                            app.apply_preferences(wz, rz, new_theme);
+                            app.apply_preferences(p);
                             app.fullscreen
                         })
                         .unwrap_or(false);
-                    if apply_titlebar_theme(hwnd, new_theme, Some(&state.dark_titlebar)) && !is_fs {
+                    if apply_titlebar_theme(hwnd, p.theme, Some(&state.dark_titlebar)) && !is_fs {
                         refresh_titlebar(hwnd);
                     }
                 }
@@ -1045,6 +1046,35 @@ unsafe extern "system" fn wnd_proc(
             }
             0
         }
+        WM_COPYDATA => {
+            // SAFETY: WM_COPYDATA의 lparam은 이 메시지 처리 중에만 유효한 COPYDATASTRUCT
+            let cds = unsafe { &*(lparam as *const COPYDATASTRUCT) };
+            if cds.dwData != COPYDATA_OPEN || cds.lpData.is_null() {
+                return 0;
+            }
+            // SAFETY: lpData는 cbData 바이트. 정렬을 가정하지 않고 바이트로 읽음
+            let bytes = unsafe { std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize) };
+            let wide: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+            let path = PathBuf::from(OsString::from_wide(&wide));
+            match state.app.try_borrow_mut() {
+                Ok(mut app) => {
+                    app.open(path);
+                    1
+                }
+                Err(_) => 0,
+            }
+        }
+        WM_ENDSESSION => {
+            // 시스템 종료·로그오프 땐 WM_DESTROY 없이 프로세스가 끝나므로 여기서 설정 저장
+            if wparam != 0 {
+                if let Ok(mut app) = state.app.try_borrow_mut() {
+                    // SAFETY: 유효한 HWND의 최대화 여부 조회
+                    let is_zoomed = unsafe { IsZoomed(hwnd) != 0 };
+                    app.exiting(is_zoomed, client_size(hwnd));
+                }
+            }
+            0
+        }
         WM_CLOSE => {
             // SAFETY: App 차용 없이 창 파괴 요청 → WM_DESTROY에서 설정 저장 및 종료
             unsafe { DestroyWindow(hwnd) };
@@ -1074,11 +1104,61 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
+/// 이미 떠 있는 뷰어 창에 파일을 넘기고 앞으로 가져옴. 넘겼으면 true (이 프로세스는 창 없이 종료).
+// shortcut: 동시에 여러 개가 처음 실행되면 각자 창을 띄움, 문제되면 named mutex로 첫 인스턴스를 정함
+fn send_to_running(path: &Path) -> bool {
+    let class = w(MAIN_CLASS);
+    // SAFETY: 클래스 이름으로 최상위 창만 찾음
+    let hwnd = unsafe { FindWindowW(class.as_ptr(), null()) };
+    if hwnd == 0 {
+        return false;
+    }
+    // 받는 프로세스의 현재 폴더가 다르므로 절대 경로로 보냄
+    let Ok(abs) = std::path::absolute(path) else { return false };
+    let wide: Vec<u16> = abs.as_os_str().encode_wide().collect();
+    let cds = COPYDATASTRUCT {
+        dwData: COPYDATA_OPEN,
+        cbData: (wide.len() * 2) as u32,
+        lpData: wide.as_ptr() as *mut _,
+    };
+    let mut result = 0usize;
+    // SAFETY: cds와 wide는 동기 전송이 끝날 때까지 살아 있음. 멈춘 창이면 3초 뒤 포기
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            WM_COPYDATA,
+            0,
+            &cds as *const COPYDATASTRUCT as LPARAM,
+            SMTO_ABORTIFHUNG,
+            3000,
+            &mut result,
+        )
+    };
+    // 시작 중이라 아직 받을 준비가 안 된 창 등은 0을 돌려줌 → 새 창으로 엶
+    if sent == 0 || result == 0 {
+        return false;
+    }
+    // SAFETY: 최소화돼 있으면 복원하고, 사용자가 방금 실행한 프로세스의 권한으로 앞으로 가져옴
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetForegroundWindow(hwnd);
+    }
+    true
+}
+
 pub fn run() {
     // SAFETY: 창 생성 전 Per-Monitor V2 DPI 인식 활성화 (구버전 Windows 실패는 무시)
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 
-    let path = std::env::args_os().nth(1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let arg = std::env::args_os().nth(1).map(PathBuf::from);
+    if let Some(p) = &arg {
+        if !crate::settings::Settings::load().open_in_new_window && send_to_running(p) {
+            return;
+        }
+    }
+    let path = arg.unwrap_or_else(|| PathBuf::from("."));
     let (tx, rx) = mpsc::channel();
     let hwnd_wake = Arc::new(AtomicIsize::new(0));
     let proxy = EventProxy { tx, hwnd: hwnd_wake.clone() };
@@ -1086,7 +1166,7 @@ pub fn run() {
 
     // SAFETY: 현재 exe 모듈 핸들 조회
     let hinstance = unsafe { GetModuleHandleW(null()) };
-    let class_name = w("rustimgview_window");
+    let class_name = w(MAIN_CLASS);
 
     // SAFETY: 리소스 1번(build.rs)에서 큰/작은 아이콘과 시스템 커서 로드
     let (icon_big, icon_sm, cursor_arrow, cursor_grab) = unsafe {

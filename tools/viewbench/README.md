@@ -72,7 +72,7 @@ cargo test --manifest-path tools/viewbench/Cargo.toml
    - `IDXGIOutput1::DuplicateOutput` + `AcquireNextFrame`으로 DWM 합성 프레임의 `LastPresentTime`(QPC 단위)과 dirty/move 사각형을 받음.
    - `LastPresentTime == 0`(커서 이동만)인 프레임과 뷰어 **클라이언트 영역**과 겹치지 않는 변화(제목줄·테두리·작업표시줄 등)는 무시.
    - 클라이언트 영역과 겹치면 중앙 `160×160` 패치만 작은 `D3D11_USAGE_STAGING` 텍스처로 복사해 실제 픽셀 변화(`mean_abs_diff > 2.0`)를 확인.
-   - `EnumWindows`로 보이고 크기(≥50×50)가 있으며 소유자·`WS_EX_TOOLWINDOW`·`WS_EX_TRANSPARENT`가 아닌 최상위 창만 선택해 `winit`의 0×0 투명 숨은 창을 회피.
+   - `EnumWindows`로 보이고 크기(≥50×50)가 있으며 소유자·`WS_EX_TOOLWINDOW`·`WS_EX_TRANSPARENT`가 아닌 최상위 창만 선택해 숨은 0×0·투명 보조 창(전체화면 전환 커튼 등)을 회피.
 3. **첫 표시 (`first_ms`)**
    - 단색 로딩 배경(`RGB 범위 ≤ 40`)만으로 조기 확정하지 않고, 실제 그림 콘텐츠(`RGB 범위 > 40`)가 나타난 뒤 클라이언트 영역이 **1초간 추가 변화 없을 때**의 마지막 변화 시각(`last_change_ms`)을 첫 표시로 확정.
    - 초기 프레임과 중간 변화 시각들도 `first_change_ms`, `last_change_ms`, `change_times_ms` 열에 기록.

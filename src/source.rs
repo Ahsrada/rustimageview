@@ -308,6 +308,21 @@ pub struct Reader<'a> {
 /// 7z 앞쪽 보관: 정렬 순서로 다음 몇 장까지, 최대 몇 바이트까지
 const SZ_AHEAD: usize = 24;
 const SZ_CACHE_MAX: usize = 32 << 20;
+/// 압축파일 항목 하나의 최대 크기. 적힌 크기를 믿지 않고 실제로 풀린 양으로도 끊음 (압축 폭탄 방지)
+const MAX_ENTRY: u64 = 1 << 30;
+
+fn read_limited(r: &mut dyn Read, size: u64, limit: u64) -> io::Result<Vec<u8>> {
+    let too_large = || io::Error::other(format!("entry too large (> {} MiB)", limit >> 20));
+    if size > limit {
+        return Err(too_large());
+    }
+    let mut buf = Vec::with_capacity(size.min(512 << 20) as usize);
+    r.take(limit + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > limit {
+        return Err(too_large());
+    }
+    Ok(buf)
+}
 
 impl<'a> Reader<'a> {
     pub fn new(src: &'a Source) -> Self {
@@ -333,9 +348,8 @@ impl<'a> Reader<'a> {
                 }
                 let z = self.zip.as_mut().unwrap();
                 let mut f = z.by_index(e.index).map_err(io::Error::other)?;
-                let mut buf = Vec::with_capacity(f.size().min(512 << 20) as usize);
-                f.read_to_end(&mut buf)?;
-                Ok(buf)
+                let size = f.size();
+                read_limited(&mut f, size, MAX_ENTRY)
             }
             Kind::SevenZ => self.read_7z(idx, e),
             Kind::Tar => {
@@ -427,10 +441,9 @@ impl SzCursor {
                 if !entry.has_stream() || !is_image(entry.name()) {
                     return Ok(true);
                 }
-                let mut buf = Vec::with_capacity(entry.size.min(512 << 20) as usize);
-                let res = r.read_to_end(&mut buf).map(|_| buf);
-                // 받는 쪽이 사라졌으면(다른 블록으로 이동) 중단
-                Ok(tx.send((i, res)).is_ok())
+                let res = read_limited(r, entry.size, MAX_ENTRY);
+                // 받는 쪽이 사라졌으면(다른 블록으로 이동) 중단. 한도를 넘는 항목이면 나머지를 풀어 버리지 않고 블록 중단
+                Ok(tx.send((i, res)).is_ok() && entry.size <= MAX_ENTRY)
             });
             if let Err(e) = res {
                 let _ = tx.send((fi.saturating_sub(1), Err(io::Error::other(e))));
@@ -473,6 +486,15 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn read_limited_rejects_oversized_entries() {
+        use super::read_limited;
+        assert!(read_limited(&mut std::io::empty(), 5, 4).is_err());
+        // 적힌 크기는 작아도 실제로 한도를 넘게 풀리면 거부
+        assert!(read_limited(&mut &b"abcde"[..], 1, 4).is_err());
+        assert_eq!(read_limited(&mut &b"abcd"[..], 4, 4).unwrap(), b"abcd");
+    }
+
     use super::*;
 
     #[test]

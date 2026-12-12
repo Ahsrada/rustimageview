@@ -30,7 +30,7 @@ rustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 |---|---|
 | `src/main.rs` | 모듈 선언, 진입점(Windows는 `window::run`, Linux는 안내 후 종료), 테스트/`probe` |
 | `src/app.rs` | Windows 전용: 뷰어 상태(`App`), 백그라운드 로더(`Loader`), 애니메이션 재생(`Player`), 렌더링, 키/마우스 입력, 오버레이 |
-| `src/window.rs` | Windows 전용: Win32 창/메시지 루프(`WndProc`), GDI `SetDIBitsToDevice` 출력, 고해상도 대기 타이머, layered 커튼 기반 borderless 전체화면, 제목줄 테마, DPI·커서·DnD |
+| `src/window.rs` | Windows 전용: Win32 창/메시지 루프(`WndProc`), GDI `SetDIBitsToDevice` 출력, 고해상도 대기 타이머, layered 커튼 기반 borderless 전체화면, 제목줄 테마, DPI·커서·DnD, 실행 중인 창에 파일 넘기기(`FindWindowW` + `WM_COPYDATA`, 설정 `open_in_new_window`가 꺼져 있을 때) |
 | `src/source.rs` | 폴더/압축파일 목록 작성, 자연 정렬, 항목 읽기(`Reader`) |
 | `src/decode.rs` | 바이트 → 화면 픽셀(`u32` 0x00RRGGBB) 디코딩, 애니메이션 판별/프레임 순회, 큰 이미지 맞춤용 축소(`decode_fit`) |
 | `src/avif.rs` | AVIF: avif-parse(컨테이너) + rav1d(AV1, asm 없이 순수 Rust) + YUV→RGB |
@@ -53,7 +53,7 @@ rustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 - **애니메이션** (`Player`): 프레임을 미리 다 풀지 않음. `Decoded`에는 첫 프레임 + 압축된 원본 바이트만 두고, 재생 스레드가 한 장씩 디코딩해서 크기 1 채널로 넘김 (메모리: 표시 1장 + 대기 1장 + 디코딩 중 1장). 이미지를 넘기면 `Player`가 drop되어 스레드도 종료됨. 재생 중일 때만 다음 마감까지 타임아웃 대기, 정지/일시정지면 `INFINITE` 대기.
 - **확대/축소 결과 캐시**: 결과가 1600만 픽셀(`SCALE_CACHE_MAX_PX`) 이하면 fast_image_resize로 고품질 리사이즈하고 캐시함. 그보다 크면 캐시 없이 매 프레임 nearest 샘플링해서 메모리 폭증을 막음.
 - **부드러운 확대/축소** (`ZoomAnim`): 110ms ease-out quart 보간(시작을 한 프레임 앞당겨 첫 프레임부터 움직임), 배율은 로그 공간에서 보간. 기준점(커서/화면 중앙) 아래 이미지 위치를 고정. 전환 중과 마지막 줌 입력 후 150ms(`ZOOM_SETTLE`)·창 드래그 크기 조절(`WM_ENTERSIZEMOVE`~`WM_EXITSIZEMOVE`) 중에는 리사이즈 캐시 없이 nearest 샘플링(창 크기만큼만), 입력이 멈춘 뒤 한 번 고품질 리사이즈 및 필요 시 원본 요청. 프레임 간격은 `FRAME_MIN`(8ms)으로 제한.
-- **크기 한도**: 헤더에 적힌 크기로 거대한 메모리를 잡다 죽지 않도록 JXL/AVIF/HEIC는 `decode::MAX_PIXELS`(128M 픽셀), tar는 항목 범위를 파일 크기와 비교. JPEG은 `into_decoder` 경로가 출력 크기 검사를 안 거쳐서 `MAX_PIXELS`와 출력 512MiB를 직접 검사함 (jpeg-decoder 내부 버퍼도 512MiB). 그 밖의 일반 포맷은 image 크레이트 기본 한도(512MB).
+- **크기 한도**: 헤더에 적힌 크기로 거대한 메모리를 잡다 죽지 않도록 JXL/AVIF/HEIC는 `decode::MAX_PIXELS`(128M 픽셀), tar는 항목 범위를 파일 크기와 비교, zip/7z 항목은 적힌 크기와 실제로 풀린 양 모두 1GiB(`source::MAX_ENTRY`)까지 (압축 폭탄 방지). JPEG은 `into_decoder` 경로가 출력 크기 검사를 안 거쳐서 `MAX_PIXELS`와 출력 512MiB를 직접 검사함 (jpeg-decoder 내부 버퍼도 512MiB). 그 밖의 일반 포맷은 image 크레이트 기본 한도(512MB).
 - **JXL**: EXIF를 읽은 뒤 렌더하고, 렌더 직후 `JxlImage`를 drop한 다음 u8 출력을 한 행씩 받아 `u32`로 변환함 (전체 u8 버퍼를 만들지 않음). 4MP 이상 단일 프레임 VarDCT(그룹 6줄 이상, 업샘플링 없음)는 `set_image_region`으로 가로 2등분해 렌더하며, 경계를 그룹 안쪽(16px 여유)에 둬 EPF/Gabor 패딩이 인접 그룹 1줄만 겹치게 함.
 - **AVIF**: rav1d `n_threads = min(4, 코어 수)`, `max_frame_delay = 1`. 알파 없는 4:2:0(identity 제외)은 전용 경로가 출력 `Vec<u32>`를 직접 채우고, 2행마다 색차를 한 번 계산하며, 100만 픽셀 이상이면 `thread::scope`로 2스레드 처리. 연산 순서를 일반 경로와 같게 둬서 출력이 비트 단위로 같음 (정수 근사 변환은 쓰지 않음).
 - **HEIC** (heifer 1.3.0 고정, `features = ["heic"]`): 기본 아이템만, 그리드·irot/imir·알파·ICC→sRGB는 heifer가 처리. 1MP 이상 8비트 무알파 HEVC 그리드는 타일 행 경계 수평 밴드로 `decode_region_srgb_rgba8`를 병렬 호출해(워커 수 ≤ min(8, 코어 수), 임시 버퍼 예산 128MiB) 단일 스레드 ICC 색변환과 이중 버퍼 피크를 줄임. 나머지(비그리드·알파·10/12비트·HDR)는 `min(4, 코어 수)` 전체 디코딩. 방향은 irot/imir만 적용하고 EXIF Orientation은 표시만 함. 판별은 확장자 또는 ftyp 브랜드(heic/heix/heim/heis/hevc/hevx/hevm/hevs, mif1 단독은 AVIF일 수 있어 제외). 확장자만 heic이고 ftyp가 아니면 일반 경로로 감. HEVC 특허는 개인용 소규모 배포라 감수하기로 결정함 (소스 라이선스와 별개).

@@ -28,7 +28,7 @@ use crate::source::{self, Source};
 use crate::window::{dpi_scale, w};
 use crate::{
     CLICK_DISTANCE, Click, DOUBLE_CLICK_TIME, Job, ZOOM_SETTLE, Zoom, cancel_full_jobs, decode,
-    enqueue_full_job, fast_resize_active, font, next_page_uses_fit, replace_fit_jobs, win,
+    enqueue_full_job, fast_resize_active, font, neighbor_pages, next_page_uses_fit, replace_fit_jobs, win,
     zoom_settle_tick,
 };
 
@@ -303,6 +303,9 @@ fn ease(t: f64) -> f64 {
 /// 전환 중 프레임 간격 상한 (~120fps)
 const FRAME_MIN: Duration = Duration::from_millis(8);
 const STARTUP_WAIT: Duration = Duration::from_millis(100);
+const TOAST_DUR: Duration = Duration::from_millis(1500);
+/// 복사 중 점(.→..→...) 바뀌는 간격
+const DOT_STEP: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
 enum LeftButton {
@@ -384,6 +387,10 @@ pub struct App {
     scroll_anim: Option<ScrollAnim>,
     last_frame: Instant,
     status: Option<String>,
+    /// Ctrl+C로 축소본을 복사하려고 원본을 기다리기 시작한 시각 (도착하면 복사)
+    copy_pending: Option<Instant>,
+    /// 잠깐 보였다 사라지는 알림 (문구, 사라질 시각)
+    toast: Option<(String, Instant)>,
 }
 
 impl App {
@@ -438,6 +445,8 @@ impl App {
             scroll_anim: None,
             last_frame: Instant::now(),
             status: None,
+            copy_pending: None,
+            toast: None,
         };
         app.open(path);
         app
@@ -491,6 +500,7 @@ impl App {
 
     fn request(&mut self) {
         // 대기열을 통째로 바꾸므로 대기 중인 원본 요청도 사라짐 → 필요하면 다음 draw에서 새 ID로 다시 요청
+        self.copy_pending = None;
         if let Some((old, ..)) = self.full.take() {
             // 새 장을 기다리며 이전 장을 계속 보여줄 때도 원본 대신 축소본으로
             if let (Some((i, _)), Some(r)) = (&self.shown, self.cache.get(&old)) {
@@ -506,13 +516,9 @@ impl App {
             }
             return;
         }
-        let lo = self.cur.saturating_sub(1);
-        let hi = (self.cur + 1).min(n - 1);
-        self.cache.retain(|&i, _| i >= lo && i <= hi);
-        let want: Vec<usize> = [self.cur, self.cur + 1, self.cur.wrapping_sub(1)]
-            .into_iter()
-            .filter(|&i| i < n && !self.cache.contains_key(&i))
-            .collect();
+        let near = neighbor_pages(self.cur, n);
+        self.cache.retain(|i, _| near.contains(i));
+        let want: Vec<usize> = near.into_iter().filter(|i| !self.cache.contains_key(i)).collect();
         if let Some(l) = &self.loader {
             l.request(&want);
         }
@@ -605,7 +611,7 @@ impl App {
             .as_ref()
             .map_or_else(|| scale_for_mode(zoom, d.w, d.h, ww, wh), |z| z.s1);
         if target <= d.pw as f64 / d.w as f64 + 1e-9 {
-            if self.full.take().is_some() {
+            if self.copy_pending.is_none() && self.full.take().is_some() {
                 if let Some(l) = &self.loader {
                     l.cancel_full();
                 }
@@ -974,6 +980,23 @@ impl App {
         if let Some(t) = settle_wake {
             wake = Some(wake.map_or(t, |w| w.min(t)));
         }
+        if let Some(t0) = self.copy_pending {
+            // 마지막으로 그린 뒤 점 개수가 바뀌었으면 다시 그리고, 다음 바뀌는 시각에 깨어남
+            let step = |t: Instant| t.saturating_duration_since(t0).as_millis() / DOT_STEP.as_millis();
+            if step(now) != step(self.last_frame) {
+                redraw = true;
+            }
+            let next = t0 + DOT_STEP * (step(now) + 1) as u32;
+            wake = Some(wake.map_or(next, |w| w.min(next)));
+        }
+        if let Some((_, until)) = &self.toast {
+            if now >= *until {
+                self.toast = None;
+                redraw = true;
+            } else {
+                wake = Some(wake.map_or(*until, |w| w.min(*until)));
+            }
+        }
         if redraw {
             self.redraw();
         }
@@ -1019,29 +1042,47 @@ impl App {
 
     fn copy_image(&mut self, hwnd: HWND) {
         let Some(d) = self.active_image() else { return };
-        let result = if d.pw != d.w {
-            // 맞춤 축소본이면 원본을 다시 읽어 복사
-            source::Reader::new(&self.src)
-                .read(self.cur)
-                .and_then(|data| {
-                    decode::decode(data, &self.src.entries[self.cur].name)
-                        .map_err(std::io::Error::other)
-                })
-                .and_then(|full| win::copy_image(hwnd, &full, &full.px))
-        } else {
+        let result = if d.pw == d.w {
             let (px, _) = self.anim.as_ref().and_then(|p| p.pixels(d.px.len())).unwrap_or((&d.px, 0));
             win::copy_image(hwnd, d, px)
+        } else {
+            // 맞춤 축소본: UI 스레드에서 다시 디코딩하지 않고 로더가 가져온 원본으로 복사
+            match self.full.as_ref().filter(|f| f.0 == self.cur).map(|f| f.2.as_deref()) {
+                Some(Some(Ok(full))) => win::copy_image(hwnd, full, &full.px),
+                Some(Some(Err(e))) => Err(std::io::Error::other(e.clone())),
+                pending => {
+                    if pending.is_none() {
+                        self.req_id += 1;
+                        self.full = Some((self.cur, self.req_id, None));
+                        if let Some(l) = &self.loader {
+                            l.request_full(self.cur, self.req_id);
+                        }
+                    }
+                    self.copy_pending.get_or_insert_with(Instant::now);
+                    self.toast = None;
+                    self.redraw();
+                    return;
+                }
+            }
         };
-        self.clipboard_result(result);
+        self.copy_pending = None;
+        self.clipboard_result(result, "이미지를 복사했음");
     }
 
     fn copy_file(&mut self, hwnd: HWND, cut: bool) {
         let Some(path) = self.active_file() else { return };
-        self.clipboard_result(win::copy_file(hwnd, &path, cut));
+        let done = if cut { "파일을 잘라냈음" } else { "파일을 복사했음" };
+        self.clipboard_result(win::copy_file(hwnd, &path, cut), done);
     }
 
-    fn clipboard_result(&mut self, result: std::io::Result<()>) {
-        self.status = result.err().map(|e| format!("클립보드: {e}"));
+    fn clipboard_result(&mut self, result: std::io::Result<()>, done: &str) {
+        match result {
+            Ok(()) => {
+                self.status = None;
+                self.toast = Some((done.into(), Instant::now() + TOAST_DUR));
+            }
+            Err(e) => self.status = Some(format!("클립보드: {e}")),
+        }
         self.redraw();
     }
 
@@ -1098,10 +1139,20 @@ impl App {
         None
     }
 
-    pub fn apply_preferences(&mut self, wheel_zoom: bool, reset_zoom: bool, theme: u8) {
-        self.settings.wheel_zoom = wheel_zoom;
-        self.settings.reset_zoom_on_navigation = reset_zoom;
-        self.settings.theme = theme.min(2);
+    pub fn prefs(&self) -> win::Prefs {
+        win::Prefs {
+            wheel_zoom: self.settings.wheel_zoom,
+            reset_zoom: self.settings.reset_zoom_on_navigation,
+            theme: self.settings.theme,
+            new_window: self.settings.open_in_new_window,
+        }
+    }
+
+    pub fn apply_preferences(&mut self, p: win::Prefs) {
+        self.settings.wheel_zoom = p.wheel_zoom;
+        self.settings.reset_zoom_on_navigation = p.reset_zoom;
+        self.settings.theme = p.theme.min(2);
+        self.settings.open_in_new_window = p.new_window;
         self.sync_loader_fit();
     }
 
@@ -1126,6 +1177,9 @@ impl App {
                     }
                     f.2 = Some(img);
                     self.redraw();
+                    if self.copy_pending.is_some() {
+                        self.copy_image(self.hwnd);
+                    }
                 }
                 return;
             }
@@ -1133,7 +1187,8 @@ impl App {
         if generation != self.generation {
             return;
         }
-        if idx + 1 >= self.cur && idx <= self.cur + 1 {
+        let n = self.src.len();
+        if n > 0 && neighbor_pages(self.cur, n).contains(&idx) {
             self.cache.insert(idx, img);
         }
         if idx == self.cur {
@@ -1382,15 +1437,29 @@ impl App {
         let mut bottom = size.1.saturating_sub(margin);
         let width = box_width(&mut self.text, lines.iter().chain(exif).map(String::as_str), scale);
         if !lines.is_empty() {
-            let top = draw_box(&mut self.text, buf, size, &lines, scale, width, Some(bottom));
+            let top = draw_box(&mut self.text, buf, size, &lines, scale, width, Some(bottom), false);
             bottom = top.saturating_sub((6.0 * scale).round() as usize);
         }
         if !exif.is_empty() {
-            draw_box(&mut self.text, buf, size, exif, scale, width, Some(bottom));
+            draw_box(&mut self.text, buf, size, exif, scale, width, Some(bottom), false);
         }
         if self.help {
             let width = box_width(&mut self.text, HELP.iter().copied(), scale);
-            draw_box(&mut self.text, buf, size, HELP, scale, width, None);
+            draw_box(&mut self.text, buf, size, HELP, scale, width, None, false);
+        }
+        // 우측 하단: 복사 진행(점이 1~3개로 바뀜)·완료 알림. 상자 폭은 점 3개 기준으로 고정해 흔들리지 않게 함
+        let corner = match (self.copy_pending, &self.toast) {
+            (Some(t0), _) => {
+                let dots = (now.duration_since(t0).as_millis() / DOT_STEP.as_millis()) % 3 + 1;
+                Some((format!("이미지 복사 중{}", ".".repeat(dots as usize)), "이미지 복사 중..."))
+            }
+            (None, Some((t, _))) => Some((t.clone(), t.as_str())),
+            _ => None,
+        };
+        if let Some((line, widest)) = corner {
+            let width = box_width(&mut self.text, std::iter::once(widest), scale);
+            let bottom = size.1.saturating_sub(margin);
+            draw_box(&mut self.text, buf, size, &[line], scale, width, Some(bottom), true);
         }
         self.dirty = false;
         true
@@ -1444,12 +1513,13 @@ fn draw_box(
     scale: f32,
     width: usize,
     bottom: Option<usize>,
+    right: bool,
 ) -> usize {
     let pad = (8.0 * scale).round();
     let margin = (10.0 * scale).round() as usize;
     let lh = text.line_height();
     let bh = (lh * lines.len() as f32 + pad * 2.0).ceil() as usize;
-    let x0 = margin.min(ww);
+    let x0 = if right { ww.saturating_sub(margin + width) } else { margin.min(ww) };
     let x1 = x0 + width.min(ww - x0);
     let y0 = bottom.map_or(margin.min(wh), |y| y.saturating_sub(bh));
     let y1 = (y0 + bh).min(bottom.unwrap_or(wh));

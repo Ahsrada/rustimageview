@@ -61,8 +61,8 @@ unsafe extern "system" fn enum_find_main(hwnd: HWND, lparam: LPARAM) -> BOOL {
     BOOL::from(false)
 }
 
-/// Find the main visible top-level viewer window, skipping winit's hidden 0x0 transparent
-/// window, tool windows, and owned popups.
+/// Find the main visible top-level viewer window, skipping hidden 0x0 or transparent
+/// windows (e.g. the fullscreen curtain), tool windows, and owned popups.
 pub fn find_main_window(pids: &[u32]) -> Option<HWND> {
     if pids.is_empty() {
         return None;

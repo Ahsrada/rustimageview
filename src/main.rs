@@ -23,6 +23,17 @@ use std::time::{Duration, Instant};
 /// 로더 작업: (장 번호, 원본 요청 ID). ID가 없으면 맞춤 보기용(큰 이미지는 축소본)
 type Job = (usize, Option<u64>);
 
+/// 미리 읽어 둘 장: 현재, 다음, 이전 순서. 마지막 장에서는 처음 장을 다음으로 미리 읽음.
+/// 첫 장에서 마지막 장은 읽지 않음: 솔리드 7z는 마지막 장을 꺼내려면 블록 전체를 풀어야 함
+fn neighbor_pages(cur: usize, n: usize) -> Vec<usize> {
+    let mut v = vec![cur, (cur + 1) % n];
+    if cur > 0 {
+        v.push(cur - 1);
+    }
+    v.dedup(); // 1~2장일 때 같은 장이 겹침
+    v
+}
+
 fn replace_fit_jobs(queue: &mut VecDeque<Job>, inflight: Option<Job>, want: &[usize]) {
     *queue = want.iter().map(|&i| (i, None)).filter(|&j| Some(j) != inflight).collect();
 }
@@ -144,7 +155,7 @@ mod tests {
 
     use super::{
         CLICK_DISTANCE, Click, DOUBLE_CLICK_TIME, Instant, WheelBatch, ZOOM_SETTLE, Zoom,
-        cancel_full_jobs, enqueue_full_job, fast_resize_active, next_page_uses_fit,
+        cancel_full_jobs, enqueue_full_job, fast_resize_active, neighbor_pages, next_page_uses_fit,
         replace_fit_jobs, should_skip_repeat_key, zoom_settle_tick,
     };
 
@@ -206,6 +217,15 @@ mod tests {
         assert!(!should_skip_repeat_key(false, true));
         assert!(!should_skip_repeat_key(true, false));
         assert!(should_skip_repeat_key(true, true));
+    }
+
+    #[test]
+    fn neighbor_pages_wrap_and_skip_duplicates() {
+        assert_eq!(neighbor_pages(0, 5), [0, 1]);
+        assert_eq!(neighbor_pages(2, 5), [2, 3, 1]);
+        assert_eq!(neighbor_pages(4, 5), [4, 0, 3]);
+        assert_eq!(neighbor_pages(1, 2), [1, 0]);
+        assert_eq!(neighbor_pages(0, 1), [0]);
     }
 
     #[test]
