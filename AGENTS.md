@@ -53,7 +53,7 @@ lustimgview의 특기는 세 가지이고, 모든 변경은 이 셋을 해치지
 - **확대/축소 결과 캐시**: 결과가 1600만 픽셀(`SCALE_CACHE_MAX_PX`) 이하면 fast_image_resize로 고품질 리사이즈하고 캐시함. 그보다 크면 캐시 없이 매 프레임 nearest 샘플링해서 메모리 폭증을 막음.
 - **부드러운 확대/축소** (`ZoomAnim`): 110ms ease-out quart 보간(시작을 한 프레임 앞당겨 첫 프레임부터 움직임), 배율은 로그 공간에서 보간. 기준점(커서/화면 중앙) 아래 이미지 위치를 고정. 전환 중에는 리사이즈 캐시 없이 nearest 샘플링(창 크기만큼만), 끝난 뒤 한 번 고품질 리사이즈. 프레임 간격은 `FRAME_MIN`(8ms)으로 제한.
 - **크기 한도**: 헤더에 적힌 크기로 거대한 메모리를 잡다 죽지 않도록 JXL/AVIF/HEIC는 `decode::MAX_PIXELS`(128M 픽셀), tar는 항목 범위를 파일 크기와 비교. JPEG은 `into_decoder` 경로가 출력 크기 검사를 안 거쳐서 `MAX_PIXELS`와 출력 512MiB를 직접 검사함 (jpeg-decoder 내부 버퍼도 512MiB). 그 밖의 일반 포맷은 image 크레이트 기본 한도(512MB).
-- **JXL**: EXIF를 읽은 뒤 렌더하고, 렌더 직후 `JxlImage`를 drop한 다음 u8 출력을 한 행씩 받아 `u32`로 변환함 (전체 u8 버퍼를 만들지 않음).
+- **JXL**: EXIF를 읽은 뒤 렌더하고, 렌더 직후 `JxlImage`를 drop한 다음 u8 출력을 한 행씩 받아 `u32`로 변환함 (전체 u8 버퍼를 만들지 않음). 4MP 이상 단일 프레임 VarDCT(그룹 6줄 이상, 업샘플링 없음)는 `set_image_region`으로 가로 2등분해 렌더하며, 경계를 그룹 안쪽(16px 여유)에 둬 EPF/Gabor 패딩이 인접 그룹 1줄만 겹치게 함.
 - **AVIF**: rav1d `n_threads = min(4, 코어 수)`, `max_frame_delay = 1`. 알파 없는 4:2:0(identity 제외)은 전용 경로가 출력 `Vec<u32>`를 직접 채우고, 2행마다 색차를 한 번 계산하며, 100만 픽셀 이상이면 `thread::scope`로 2스레드 처리. 연산 순서를 일반 경로와 같게 둬서 출력이 비트 단위로 같음 (정수 근사 변환은 쓰지 않음).
 - **HEIC** (heifer 1.3.0 고정, `features = ["heic"]`): 기본 아이템만, 그리드·irot/imir·알파·ICC→sRGB는 heifer가 처리. 방향은 irot/imir만 적용하고 EXIF Orientation은 표시만 함. 판별은 확장자 또는 ftyp 브랜드(heic/heix/heim/heis/hevc/hevx/hevm/hevs, mif1 단독은 AVIF일 수 있어 제외). 확장자만 heic이고 ftyp가 아니면 일반 경로로 감. HEVC 특허는 개인용 소규모 배포라 감수하기로 결정함 (소스 라이선스와 별개).
 - **폰트**: 시스템 폰트를 mmap으로 열어 씀 (CJK 폰트 ~20MB를 통째로 읽지 않음). fc-match는 기본 폰트 1회만 실행.
