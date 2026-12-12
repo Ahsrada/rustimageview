@@ -1,6 +1,6 @@
 # viewbench
 
-Windows에서 이미지 뷰어(`rustimgview`, 꿀뷰, 반디뷰 등)의 **첫 표시 시간·장 넘김 지연·메모리 사용량**을 정밀 측정하는 독립 Rust 도구.
+Windows에서 이미지 뷰어(`rustimgview` 및 다른 뷰어)의 **첫 표시 시간·장 넘김 지연·메모리 사용량**을 정밀 측정하는 독립 Rust 도구.
 
 기존 PowerShell 스크립트(`bench.ps1`)의 `CopyFromScreen` 폴링 지연, 창 열기 애니메이션(~350ms 바닥값), 열린 뒤 강제 리사이즈(`SetWindowPos`)로 인한 재렌더 혼입 문제를 없애기 위해 DXGI Desktop Duplication과 Win32 API로 직접 구현함.
 
@@ -32,7 +32,7 @@ cargo test --manifest-path tools/viewbench/Cargo.toml
 .\viewbench.exe --viewer "C:\path\to\rustimgview.exe"
 
 # 일부 대상만, 반복 횟수/장 넘김 수 지정
-.\viewbench.exe --viewer "C:\Program Files\Honeyview\Honeyview.exe" --runs 3 --pages 20 --only manga.cbz,manga.cb7,heic\01_iphone.heic
+.\viewbench.exe --viewer "C:\path\to\other-viewer.exe" --runs 3 --pages 20 --only manga.cbz,manga.cb7,heic\01_iphone.heic
 
 # 데이터 폴더·CSV 경로 직접 지정
 .\viewbench.exe --viewer "C:\path\to\rustimgview.exe" --data "D:\bench\out" --csv "D:\bench\result.csv"
@@ -139,4 +139,4 @@ cargo test --manifest-path tools/viewbench/Cargo.toml
 - [ ] **창 애니메이션 복원 확인**: 실행 종료 후(그리고 테스트 도중 `Ctrl+C`로 중단한 직후에도) Windows 창 최소화/열기 애니메이션이 원래 설정대로 복원되는지 확인
 - [ ] **데이터 폴더 확인**: `out\huge\huge_12000x9000.jpg`, `out\heic48\heic_48mp.heic`가 각각 단독 폴더에 있고 `out\` 루트에 남아 있지 않은지 확인
 - [ ] **기존 `result.csv` 분리**: 열 개수가 늘어났으므로(10열 → 20열) 기존 `bench.ps1`으로 만든 `result.csv`와 섞이지 않게 백업하거나 `--csv viewbench_result.csv`로 새 파일 지정
-- [ ] **비교 뷰어 설정 통일**: 꿀뷰·반디뷰 등 다른 뷰어 측정 전 "창 크기를 이미지에 맞춤"을 끄고 "마지막 창 크기 기억"이 켜져 있는지 확인 (측정 중 `win_size_warn` 발생 여부 확인)
+- [ ] **비교 뷰어 설정 통일**: 다른 뷰어 측정 전 "창 크기를 이미지에 맞춤"을 끄고 "마지막 창 크기 기억"이 켜져 있는지 확인 (측정 중 `win_size_warn` 발생 여부 확인)

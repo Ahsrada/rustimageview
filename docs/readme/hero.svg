@@ -5,7 +5,7 @@
     <rect x="1" y="1" width="1198" height="418" fill="#ffffff" rx="26" stroke="#ddd5e9"/>
     <rect x="48" y="47" width="9" height="31" fill="#f74c00" rx="4"/>
     <text x="72" y="77" fill="#211934" font-size="48" font-weight="700">rustimgview 성능 비교</text>
-    <text x="49" y="123" fill="#554c67" font-size="25" font-weight="500">꿀뷰 (Honeyview 32비트)와 비교</text>
+    <text x="49" y="123" fill="#554c67" font-size="25" font-weight="500">국내 인기 이미지 뷰어 A (32비트)와 비교</text>
     <rect x="48" y="158" width="352" height="194" fill="#f5efff" rx="18" stroke="#e8dcfa"/>
     <text x="75" y="198" fill="#211934" font-size="23" font-weight="700">첫 표시 최대 속도 향상</text>
     <text x="72" y="277" fill="#6d28d9" font-size="66" font-weight="700">4.7×</text>

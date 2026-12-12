@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/readme/hero.svg" alt="꿀뷰 대비 장 넘김·첫 표시·메모리 비교 요약" width="100%">
+  <img src="docs/readme/hero.svg" alt="인기 뷰어 A 대비 장 넘김·첫 표시·메모리 비교 요약" width="100%">
 </p>
 
 ## 왜 rustimgview인가
@@ -25,9 +25,9 @@
 - **최신 포맷**: AVIF, JPEG XL, HEIC(아이폰 사진), 카메라 RAW까지 별도 코덱 설치 없이 열림.
 - **포터블**: exe 하나에 순수 Rust. 설정은 exe 옆 `settings.json`에 저장됨.
 
-## 꿀뷰와 비교
+## 인기 뷰어와 비교
 
-같은 Windows PC에서 자체 측정 도구 [viewbench](tools/viewbench)로 쟀음. 화면에 그림이 실제로 뜬 순간을 DXGI 화면 복제로 잡음. 1280×900 창, 대상별 5회 중앙값, 꿀뷰는 32비트판.
+같은 Windows PC에서 자체 측정 도구 [viewbench](tools/viewbench)로 쟀음. 화면에 그림이 실제로 뜬 순간을 DXGI 화면 복제로 잡음. 1280×900 창, 대상별 5회 중앙값, 비교 대상은 국내 인기 이미지 뷰어 A(32비트).
 
 <p align="center"><img src="docs/readme/first-display.svg" alt="첫 표시 시간 비교" width="100%"></p>
 <p align="center"><img src="docs/readme/page-turn.svg" alt="장 넘김 시간 비교" width="100%"></p>
@@ -36,7 +36,7 @@
 <details>
 <summary>수치 표로 보기</summary>
 
-| 대상 | 첫 표시 ms<br>꿀뷰 → rustimgview | 장 넘김 ms<br>꿀뷰 → rustimgview | 최대 메모리 MB<br>꿀뷰 → rustimgview |
+| 대상 | 첫 표시 ms<br>뷰어 A → rustimgview | 장 넘김 ms<br>뷰어 A → rustimgview | 최대 메모리 MB<br>뷰어 A → rustimgview |
 |---|---|---|---|
 | 만화 JPG 폴더 | 200 → **70** | 47 → **32** | 182 → **84** |
 | 만화 CBZ | 210 → **70** | 52 → **31** | 186 → **84** |
@@ -47,7 +47,7 @@
 | 사진 JPG 폴더 (4000×3000) | 284 → **137** | 106 → **31** | 360 → **77** |
 | 사진 ZIP | 282 → **160** | 117 → **30** | 369 → **77** |
 | 초대형 JPG (12000×9000) | 798 → **681** | - | **57** → 82 |
-| AVIF / JPEG XL / HEIC | 꿀뷰에서 안 열림 | rustimgview만 표시 | |
+| AVIF / JPEG XL / HEIC | 뷰어 A에서 안 열림 | rustimgview만 표시 | |
 
 </details>
 

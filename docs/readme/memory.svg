@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="737" viewBox="0 0 1200 737" role="img" aria-labelledby="title desc" xml:lang="ko">
   <title id="title">최대 메모리 사용량</title>
-  <desc id="desc">꿀뷰 (32비트) / rustimgview, 단위 MB. 만화 JPG 폴더 1800×2600 182 / 84. 만화 CBZ 186 / 84. 만화 CBT 186 / 84. 만화 CB7 솔리드 LZMA 186 / 93. 만화 PNG 폴더 355 / 82. 만화 PNG CBZ 359 / 82. 사진 JPG 폴더 4000×3000 360 / 77. 사진 ZIP 369 / 77. 초대형 JPG 12000×9000 57 / 82. Windows · 1280×900 창 · 5회 중앙값 · 낮을수록 좋음. 동일 PC · viewbench (DXGI 화면 복제).</desc>
+  <desc id="desc">뷰어 A (32비트) / rustimgview, 단위 MB. 만화 JPG 폴더 1800×2600 182 / 84. 만화 CBZ 186 / 84. 만화 CBT 186 / 84. 만화 CB7 솔리드 LZMA 186 / 93. 만화 PNG 폴더 355 / 82. 만화 PNG CBZ 359 / 82. 사진 JPG 폴더 4000×3000 360 / 77. 사진 ZIP 369 / 77. 초대형 JPG 12000×9000 57 / 82. Windows · 1280×900 창 · 5회 중앙값 · 낮을수록 좋음. 동일 PC · viewbench (DXGI 화면 복제).</desc>
   <g font-family="'Segoe UI', 'Noto Sans KR', 'Apple SD Gothic Neo', sans-serif">
     <rect x="1" y="1" width="1198" height="735" fill="#ffffff" rx="26" stroke="#ddd5e9"/>
     <rect x="48" y="46" width="7" height="27" fill="#f74c00" rx="3"/>
     <text x="70" y="73" fill="#211934" font-size="40" font-weight="700">최대 메모리 사용량</text>
     <rect x="778" y="56" width="23" height="13" fill="#737b8c" rx="4"/>
-    <text x="812" y="70" fill="#424a59" font-size="21" font-weight="600">꿀뷰 (32비트)</text>
+    <text x="812" y="70" fill="#424a59" font-size="21" font-weight="600">뷰어 A (32비트)</text>
     <rect x="980" y="56" width="23" height="13" fill="#6d28d9" rx="4"/>
     <text x="1014" y="70" fill="#6d28d9" font-size="21" font-weight="700">rustimgview</text>
     <path d="M48 98L1152 98" stroke="#e8e2f0"/>
@@ -73,7 +73,7 @@
     <rect x="357" y="638" width="145.14" height="13" fill="#6d28d9" rx="3"/>
     <text x="513.14" y="651" fill="#6d28d9" font-size="19" font-weight="700">82</text>
     <rect x="991" y="629" width="8" height="8" fill="#f74c00" rx="4"/>
-    <text x="1009" y="641" fill="#823416" font-size="19" font-weight="600">꿀뷰 우세</text>
+    <text x="1009" y="641" fill="#823416" font-size="19" font-weight="600">뷰어 A 우세</text>
     <path d="M48 679L1152 679" stroke="#e8e2f0"/>
     <text x="48" y="711" fill="#554c67" font-size="19" font-weight="500">Windows · 1280×900 창 · 5회 중앙값 · 낮을수록 좋음</text>
     <text x="1152" y="711" fill="#554c67" font-size="19" font-weight="500" text-anchor="end">동일 PC · viewbench (DXGI 화면 복제)</text>

@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="847" viewBox="0 0 1200 847" role="img" aria-labelledby="title desc" xml:lang="ko">
   <title id="title">장 넘김 시간</title>
-  <desc id="desc">꿀뷰 (32비트) / rustimgview, 단위 ms. 만화 JPG 폴더 1800×2600 47 / 32. 만화 CBZ 52 / 31. 만화 CBT 52 / 31. 만화 CB7 솔리드 LZMA 49 / 30. 만화 PNG 폴더 55 / 31. 만화 PNG CBZ 58 / 30. 사진 JPG 폴더 4000×3000 106 / 31. 사진 ZIP 117 / 30. 초대형 JPG 12000×9000 측정 없음. HEIC iPhone 12MP 꿀뷰에서 열리지 않음 / 27. Windows · 1280×900 창 · 5회 중앙값 · 낮을수록 좋음. 동일 PC · viewbench (DXGI 화면 복제).</desc>
+  <desc id="desc">뷰어 A (32비트) / rustimgview, 단위 ms. 만화 JPG 폴더 1800×2600 47 / 32. 만화 CBZ 52 / 31. 만화 CBT 52 / 31. 만화 CB7 솔리드 LZMA 49 / 30. 만화 PNG 폴더 55 / 31. 만화 PNG CBZ 58 / 30. 사진 JPG 폴더 4000×3000 106 / 31. 사진 ZIP 117 / 30. 초대형 JPG 12000×9000 측정 없음. HEIC iPhone 12MP 뷰어 A에서 열리지 않음 / 27. Windows · 1280×900 창 · 5회 중앙값 · 낮을수록 좋음. 동일 PC · viewbench (DXGI 화면 복제).</desc>
   <g font-family="'Segoe UI', 'Noto Sans KR', 'Apple SD Gothic Neo', sans-serif">
     <rect x="1" y="1" width="1198" height="845" fill="#ffffff" rx="26" stroke="#ddd5e9"/>
     <rect x="48" y="46" width="7" height="27" fill="#f74c00" rx="3"/>
     <text x="70" y="73" fill="#211934" font-size="40" font-weight="700">장 넘김 시간</text>
     <rect x="778" y="56" width="23" height="13" fill="#737b8c" rx="4"/>
-    <text x="812" y="70" fill="#424a59" font-size="21" font-weight="600">꿀뷰 (32비트)</text>
+    <text x="812" y="70" fill="#424a59" font-size="21" font-weight="600">뷰어 A (32비트)</text>
     <rect x="980" y="56" width="23" height="13" fill="#6d28d9" rx="4"/>
     <text x="1014" y="70" fill="#6d28d9" font-size="21" font-weight="700">rustimgview</text>
     <path d="M48 98L1152 98" stroke="#e8e2f0"/>
@@ -75,7 +75,7 @@
     <text x="368" y="641" fill="#554c67" font-size="19" font-weight="500">—  측정 없음</text>
     <path d="M48 670L1152 670" stroke="#e8e2f0"/>
     <text x="65" y="700" fill="#211934" font-size="20" font-weight="700">추가 포맷</text>
-    <text x="1152" y="700" fill="#554c67" font-size="19" font-weight="500" text-anchor="end">측정한 꿀뷰에서 열리지 않음</text>
+    <text x="1152" y="700" fill="#554c67" font-size="19" font-weight="500" text-anchor="end">측정한 뷰어 A에서 열리지 않음</text>
     <text x="65" y="739" fill="#211934" font-size="22" font-weight="700">HEIC</text>
     <text x="65" y="761" fill="#554c67" font-size="17" font-weight="500">iPhone 12MP</text>
     <rect x="357" y="737" width="159.3" height="13" fill="#6d28d9" rx="3"/>
