@@ -105,12 +105,16 @@ impl Loader {
                     }
                 };
                 let name = &src.entries[idx].name;
-                let res = reader.read(idx).map_err(|e| e.to_string()).and_then(|d| match full {
-                    Some(_) => decode::decode(d, name),
-                    None if sh.0.lock().unwrap().fit => {
-                        decode::decode_fit(d, name, || sh.0.lock().unwrap().viewport)
-                    }
-                    None => decode::decode(d, name),
+                let res = reader.read_sized(idx).map_err(|e| e.to_string()).and_then(|(d, size)| {
+                    let mut img = match full {
+                        Some(_) => decode::decode(d, name),
+                        None if sh.0.lock().unwrap().fit => {
+                            decode::decode_fit(d, name, || sh.0.lock().unwrap().viewport)
+                        }
+                        None => decode::decode(d, name),
+                    }?;
+                    img.bytes = size;
+                    Ok(img)
                 });
                 sh.0.lock().unwrap().inflight = None;
                 if proxy

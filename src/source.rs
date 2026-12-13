@@ -318,8 +318,29 @@ impl<'a> Reader<'a> {
         }
     }
 
+    #[cfg(test)]
     pub fn read(&mut self, idx: usize) -> io::Result<Vec<u8>> {
+        self.read_sized(idx).map(|(data, _)| data)
+    }
+
+    pub fn read_sized(&mut self, idx: usize) -> io::Result<(Vec<u8>, u64)> {
         let e = self.src.entries.get(idx).ok_or_else(|| io::Error::other("index out of range"))?;
+        if self.src.kind == Kind::Dir && crate::raw::is_raw(&e.name) {
+            let mut f = File::open(self.src.path.join(&e.name))?;
+            let size = f.metadata()?.len();
+            let mut data = Vec::new();
+            (&mut f).take(crate::raw::HEAD).read_to_end(&mut data)?;
+            if !crate::raw::preview_within(&data) {
+                f.read_to_end(&mut data)?;
+            }
+            return Ok((data, size));
+        }
+        let data = self.read_entry(idx, e)?;
+        let size = data.len() as u64;
+        Ok((data, size))
+    }
+
+    fn read_entry(&mut self, idx: usize, e: &Entry) -> io::Result<Vec<u8>> {
         match self.src.kind {
             Kind::Dir => fs::read(self.src.path.join(&e.name)),
             Kind::Zip => {

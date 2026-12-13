@@ -34,13 +34,24 @@ pub fn decode(data: Vec<u8>, name: &str, f: impl FnOnce(Vec<u8>) -> Result<Decod
     Ok(d)
 }
 
+pub const HEAD: u64 = 8 << 20;
+
+pub fn preview_within(head: &[u8]) -> bool {
+    let (cands, whole) = match raf_jpeg(head) {
+        Some(c) => (vec![c], true),
+        None if cr3_cmt1(head).is_some() => (cr3_jpegs(head), true),
+        None => tiff_jpegs(head),
+    };
+    whole && !cands.is_empty() && cands.iter().all(|&(o, l)| o.saturating_add(l) <= head.len())
+}
+
 fn preview(d: &[u8]) -> Option<(Vec<u8>, Option<Range<usize>>)> {
     if let Some((start, len)) = raf_jpeg(d) {
         return Some((d.get(start..start + len)?.to_vec(), None));
     }
     let (cands, meta) = match cr3_cmt1(d) {
         Some((s, e)) => (cr3_jpegs(d), s..e),
-        None => (tiff_jpegs(d), 0..d.len()),
+        None => (tiff_jpegs(d).0, 0..d.len()),
     };
     let best = cands
         .into_iter()
@@ -92,16 +103,18 @@ fn jpeg_area(j: &[u8]) -> Option<u64> {
     }
 }
 
-fn tiff_jpegs(d: &[u8]) -> Vec<(usize, usize)> {
+fn tiff_jpegs(d: &[u8]) -> (Vec<(usize, usize)>, bool) {
     let mut out = Vec::new();
-    let Some((t, ifd0)) = Tiff::new(d) else { return out };
+    let Some((t, ifd0)) = Tiff::new(d) else { return (out, false) };
     let mut todo = vec![ifd0];
-    let mut seen = 0;
+    let (mut seen, mut whole) = (0, true);
     while let Some(ifd) = todo.pop() {
         seen += 1;
         if ifd == 0 || seen > 64 {
             continue;
         }
+        let n = t.u16(ifd).unwrap_or(0) as usize;
+        whole &= ifd + 2 + n * 12 + 4 <= d.len();
         let (mut jpeg, mut jpeg_len, mut strip, mut strip_len, mut comp) = (None, None, None, None, None);
         for e in t.entries(ifd) {
             let count = t.u32(e + 4).unwrap_or(0) as usize;
@@ -128,7 +141,7 @@ fn tiff_jpegs(d: &[u8]) -> Vec<(usize, usize)> {
         }
         todo.extend(t.next(ifd).filter(|&n| n != 0));
     }
-    out
+    (out, whole)
 }
 
 fn boxes(d: &[u8], (start, end): (usize, usize)) -> Vec<([u8; 4], (usize, usize))> {
@@ -198,8 +211,7 @@ mod tests {
         out
     }
 
-    #[test]
-    fn tiff_raw_uses_largest_preview_and_ifd0_orientation() {
+    fn synthetic_nef() -> Vec<u8> {
         let (small, big) = (tiny_jpeg(8, 4), tiny_jpeg(40, 20));
         let mut raw = b"II\x2a\0\x08\0\0\0".to_vec();
         let ifd0_entries: [(u16, u16, u32, u32); 3] = [(0x0112, 3, 1, 6), (0x0201, 4, 1, 0), (0x0202, 4, 1, small.len() as u32)];
@@ -226,8 +238,43 @@ mod tests {
         ifd(&sub_entries, big_at, None);
         raw.extend(&small);
         raw.extend(&big);
+        raw
+    }
+
+    #[test]
+    fn tiff_raw_uses_largest_preview_and_ifd0_orientation() {
         assert!(is_raw("x.NEF"));
-        assert_rotates("x.nef", raw, (20, 40));
+        assert_rotates("x.nef", synthetic_nef(), (20, 40));
+    }
+
+    #[test]
+    fn dir_reader_reads_only_the_head_when_the_preview_fits() {
+        let dir = std::env::temp_dir().join(format!("raw-head-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut raw = synthetic_nef();
+        let preview_end = raw.len();
+        raw.resize(HEAD as usize * 2, 0);
+        std::fs::write(dir.join("a.nef"), &raw).unwrap();
+        let big = tiny_jpeg(40, 20);
+        let far = HEAD as usize + 100;
+        let mut cut = raw.clone();
+        cut[far..far + big.len()].copy_from_slice(&big);
+        let strip = cut.windows(8).position(|w| w == [0x11, 0x01, 4, 0, 1, 0, 0, 0]).unwrap() + 8;
+        cut[strip..strip + 4].copy_from_slice(&(far as u32).to_le_bytes());
+        let cut_len = cut.len();
+        std::fs::write(dir.join("b.nef"), &cut).unwrap();
+        assert!(preview_within(&raw[..preview_end]));
+        assert!(!preview_within(&cut[..HEAD as usize]));
+        let (src, _) = crate::source::Source::open(&dir.join("a.nef")).unwrap();
+        let mut reader = crate::source::Reader::new(&src);
+        let (head, size) = reader.read_sized(0).unwrap();
+        assert_eq!((head.len() as u64, size), (HEAD, raw.len() as u64));
+        let d = crate::decode::decode(head, "a.nef").unwrap();
+        assert_eq!((d.w, d.h), (20, 40));
+        let (all, size) = reader.read_sized(1).unwrap();
+        assert_eq!((all.len(), size), (cut_len, cut_len as u64));
+        assert_eq!(crate::decode::decode(all, "b.nef").unwrap().w, 20);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn assert_rotates(name: &str, raw: Vec<u8>, (w, h): (u32, u32)) {

@@ -245,9 +245,13 @@ mod tests {
                 let (w, h) = v.split_once('x')?;
                 Some((w.parse().ok()?, h.parse().ok()?))
             });
-            let res = r.read(i).map_err(|e| e.to_string()).and_then(|d| match fit {
-                Some(v) => crate::decode::decode_fit(d, &e.name, || Some(v)),
-                None => crate::decode::decode(d, &e.name),
+            let res = r.read_sized(i).map_err(|e| e.to_string()).and_then(|(d, size)| {
+                let mut img = match fit {
+                    Some(v) => crate::decode::decode_fit(d, &e.name, || Some(v)),
+                    None => crate::decode::decode(d, &e.name),
+                }?;
+                img.bytes = size;
+                Ok(img)
             });
             match res {
                 Ok(d) => println!(
