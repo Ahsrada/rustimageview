@@ -32,20 +32,23 @@ fn neighbor_pages(cur: usize, n: usize) -> Vec<usize> {
     v
 }
 
-fn replace_fit_jobs(queue: &mut VecDeque<Job>, inflight: Option<Job>, want: &[usize]) {
+fn replace_fit_jobs(queue: &mut VecDeque<Job>, inflight: Option<Job>, want: &[usize]) -> bool {
     *queue = want.iter().map(|&i| (i, None)).filter(|&j| Some(j) != inflight).collect();
+    inflight.is_none_or(|(i, full)| full.is_none() && want.contains(&i))
 }
 
-fn enqueue_full_job(queue: &mut VecDeque<Job>, inflight: Option<Job>, idx: usize, id: u64) {
+fn enqueue_full_job(queue: &mut VecDeque<Job>, inflight: Option<Job>, idx: usize, id: u64) -> bool {
     queue.retain(|j| j.1.is_none());
     let job = (idx, Some(id));
     if inflight != Some(job) {
         queue.push_front(job);
     }
+    inflight.is_none_or(|j| j.1.is_none() || j == job)
 }
 
-fn cancel_full_jobs(queue: &mut VecDeque<Job>) {
+fn cancel_full_jobs(queue: &mut VecDeque<Job>, inflight: Option<Job>) -> bool {
     queue.retain(|j| j.1.is_none());
+    inflight.is_none_or(|j| j.1.is_none())
 }
 
 fn should_skip_repeat_key(repeat: bool, has_queued_keydown: bool) -> bool {
@@ -184,7 +187,7 @@ mod tests {
     #[test]
     fn loader_queue_dedupes_and_cancels_full_requests() {
         let mut q = VecDeque::new();
-        replace_fit_jobs(&mut q, Some((0, None)), &[0, 1, 2]);
+        assert!(replace_fit_jobs(&mut q, Some((0, None)), &[0, 1, 2]));
         assert_eq!(q, VecDeque::from([(1, None), (2, None)]));
 
         enqueue_full_job(&mut q, None, 0, 1);
@@ -192,8 +195,20 @@ mod tests {
         enqueue_full_job(&mut q, None, 0, 3);
         assert_eq!(q, VecDeque::from([(0, Some(3)), (1, None), (2, None)]));
 
-        cancel_full_jobs(&mut q);
+        assert!(cancel_full_jobs(&mut q, Some((1, None))));
         assert_eq!(q, VecDeque::from([(1, None), (2, None)]));
+    }
+
+    #[test]
+    fn loader_drops_inflight_jobs_nobody_wants_anymore() {
+        let mut q = VecDeque::new();
+        assert!(!replace_fit_jobs(&mut q, Some((0, None)), &[5, 6, 4]));
+        assert!(!replace_fit_jobs(&mut q, Some((0, Some(7))), &[0, 1]));
+        assert!(enqueue_full_job(&mut q, Some((0, Some(7))), 0, 7));
+        assert!(!enqueue_full_job(&mut q, Some((0, Some(7))), 3, 8));
+        assert!(enqueue_full_job(&mut q, Some((3, None)), 3, 8));
+        assert!(!cancel_full_jobs(&mut q, Some((3, Some(8)))));
+        assert!(replace_fit_jobs(&mut q, None, &[1]));
     }
 
     #[test]

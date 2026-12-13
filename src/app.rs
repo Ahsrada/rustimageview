@@ -61,6 +61,7 @@ struct LoaderState {
     inflight: Option<Job>,
     viewport: Option<(u32, u32)>,
     fit: bool,
+    stale: bool,
     stop: bool,
 }
 
@@ -82,6 +83,7 @@ impl Loader {
                 inflight: None,
                 viewport,
                 fit,
+                stale: false,
                 stop: false,
             }),
             Condvar::new(),
@@ -99,13 +101,22 @@ impl Loader {
                         }
                         if let Some(i) = st.queue.pop_front() {
                             st.inflight = Some(i);
+                            st.stale = false;
                             break i;
                         }
                         st = cv.wait(st).unwrap();
                     }
                 };
                 let name = &src.entries[idx].name;
-                let res = reader.read_sized(idx).map_err(|e| e.to_string()).and_then(|(d, size)| {
+                let read = reader.read_sized(idx);
+                {
+                    let mut st = sh.0.lock().unwrap();
+                    if st.stale {
+                        st.inflight = None;
+                        continue;
+                    }
+                }
+                let res = read.map_err(|e| e.to_string()).and_then(|(d, size)| {
                     let mut img = match full {
                         Some(_) => decode::decode(d, name),
                         None if sh.0.lock().unwrap().fit => {
@@ -132,7 +143,7 @@ impl Loader {
         let (m, cv) = &*self.shared;
         let mut st = m.lock().unwrap();
         let inflight = st.inflight;
-        replace_fit_jobs(&mut st.queue, inflight, want);
+        st.stale = !replace_fit_jobs(&mut st.queue, inflight, want);
         cv.notify_one();
     }
 
@@ -140,13 +151,14 @@ impl Loader {
         let (m, cv) = &*self.shared;
         let mut st = m.lock().unwrap();
         let inflight = st.inflight;
-        enqueue_full_job(&mut st.queue, inflight, idx, id);
+        st.stale |= !enqueue_full_job(&mut st.queue, inflight, idx, id);
         cv.notify_one();
     }
 
     fn cancel_full(&self) {
         let mut st = self.shared.0.lock().unwrap();
-        cancel_full_jobs(&mut st.queue);
+        let inflight = st.inflight;
+        st.stale |= !cancel_full_jobs(&mut st.queue, inflight);
     }
 
     fn set_viewport(&self, v: (u32, u32)) {
