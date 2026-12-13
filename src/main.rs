@@ -51,6 +51,19 @@ fn cancel_full_jobs(queue: &mut VecDeque<Job>, inflight: Option<Job>) -> bool {
     inflight.is_none_or(|j| j.1.is_none())
 }
 
+fn fill_outside(buf: &mut [u32], ww: usize, drawn: Option<(usize, usize, usize, usize)>) {
+    let Some((x, y, w, h)) = drawn.filter(|&(_, _, w, h)| w > 0 && h > 0) else {
+        buf.fill(decode::BG);
+        return;
+    };
+    buf[..y * ww].fill(decode::BG);
+    buf[(y + h) * ww..].fill(decode::BG);
+    for row in buf[y * ww..(y + h) * ww].chunks_exact_mut(ww) {
+        row[..x].fill(decode::BG);
+        row[x + w..].fill(decode::BG);
+    }
+}
+
 fn should_skip_repeat_key(repeat: bool, has_queued_keydown: bool) -> bool {
     repeat && has_queued_keydown
 }
@@ -149,7 +162,7 @@ mod tests {
 
     use super::{
         CLICK_DISTANCE, Click, DOUBLE_CLICK_TIME, Instant, WheelBatch, ZOOM_SETTLE, Zoom,
-        cancel_full_jobs, enqueue_full_job, fast_resize_active, neighbor_pages, next_page_uses_fit,
+        cancel_full_jobs, enqueue_full_job, fast_resize_active, fill_outside, neighbor_pages, next_page_uses_fit,
         replace_fit_jobs, should_skip_repeat_key, zoom_settle_tick,
     };
 
@@ -209,6 +222,17 @@ mod tests {
         assert!(enqueue_full_job(&mut q, Some((3, None)), 3, 8));
         assert!(!cancel_full_jobs(&mut q, Some((3, Some(8)))));
         assert!(replace_fit_jobs(&mut q, None, &[1]));
+    }
+
+    #[test]
+    fn fill_outside_keeps_only_the_drawn_rect() {
+        let mut buf = [7u32; 20];
+        fill_outside(&mut buf, 5, Some((1, 1, 2, 2)));
+        let kept: Vec<usize> = (0..20).filter(|&i| buf[i] == 7).collect();
+        assert_eq!(kept, [6, 7, 11, 12]);
+        assert!(buf.iter().all(|&p| p == 7 || p == crate::decode::BG));
+        fill_outside(&mut buf, 5, None);
+        assert!(buf.iter().all(|&p| p == crate::decode::BG));
     }
 
     #[test]

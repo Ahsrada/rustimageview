@@ -26,7 +26,7 @@ use crate::source::{self, Source};
 use crate::window::{dpi_scale, w};
 use crate::{
     CLICK_DISTANCE, Click, DOUBLE_CLICK_TIME, Job, ZOOM_SETTLE, Zoom, cancel_full_jobs, decode,
-    enqueue_full_job, fast_resize_active, font, neighbor_pages, next_page_uses_fit, replace_fit_jobs, win,
+    enqueue_full_job, fast_resize_active, fill_outside, font, neighbor_pages, next_page_uses_fit, replace_fit_jobs, win,
     zoom_settle_tick,
 };
 
@@ -1241,9 +1241,9 @@ impl App {
         if self.framebuf.len() != len {
             self.framebuf.resize(len, BG);
         }
-        self.framebuf.fill(BG);
         self.fb_size = (ww, wh);
         let buf = &mut self.framebuf;
+        let mut drawn = None;
 
         let generation = self.generation;
         if let (Some(g), Some((idx, img))) = (geo, self.shown.as_ref()) {
@@ -1261,6 +1261,7 @@ impl App {
                 let cw = (g.sw as usize - sx0).min(ww as usize - dx0);
                 let ch = (g.sh as usize - sy0).min(wh as usize - dy0);
                 let ww = ww as usize;
+                drawn = Some((dx0, dy0, cw, ch));
 
                 let direct = g.sw == d.pw && g.sh == d.ph;
                 let cacheable = (g.sw as u64) * (g.sh as u64) <= SCALE_CACHE_MAX_PX;
@@ -1318,6 +1319,7 @@ impl App {
             }
         }
         self.scaled = frame;
+        fill_outside(buf, ww as usize, drawn);
 
         self.text.set_size(14.0 * scale);
         let mut lines: Vec<String> = Vec::new();
