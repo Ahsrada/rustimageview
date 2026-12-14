@@ -167,27 +167,17 @@ fn decode_jpeg_scaled(data: &[u8], head: &JpegHeader, (vw, vh): (u32, u32)) -> O
     let (tw, th) = if turned { (oh as f64 * s, ow as f64 * s) } else { (ow as f64 * s, oh as f64 * s) };
     let den = [8, 4, 2].into_iter().find(|&k| head.w.div_ceil(k) as f64 >= tw.ceil() && head.h.div_ceil(k) as f64 >= th.ceil())?;
     let (bw, bh) = (head.w.div_ceil(den), head.h.div_ceil(den));
-    let fast = (den == 8).then(|| crate::jpeg_dc::decode_eighth(data)).flatten().filter(|f| (f.0, f.1) == (bw, bh));
-    let (raw, rgb) = match fast {
-        Some((_, _, raw, rgb)) => (raw, rgb),
-        None => {
-            let mut dec = jpeg_decoder::Decoder::new(Cursor::new(data));
-            dec.set_max_decoding_buffer_size(512 << 20);
-            if dec.scale(bw as u16, bh as u16).ok()? != (bw as u16, bh as u16) {
-                return None;
-            }
-            let raw = dec.decode().ok()?;
-            match dec.info()?.pixel_format {
-                jpeg_decoder::PixelFormat::RGB24 => (raw, true),
-                jpeg_decoder::PixelFormat::L8 => (raw, false),
-                _ => return None,
-            }
-        }
-    };
-    let img = if rgb {
-        DynamicImage::ImageRgb8(image::RgbImage::from_raw(bw, bh, raw)?)
-    } else {
-        DynamicImage::ImageLuma8(image::GrayImage::from_raw(bw, bh, raw)?)
+    let mut dec = jpeg_decoder::Decoder::new(Cursor::new(data));
+    dec.set_max_decoding_buffer_size(512 << 20);
+    if dec.scale(bw as u16, bh as u16).ok()? != (bw as u16, bh as u16) {
+        return None;
+    }
+    let raw = dec.decode().ok()?;
+    let info = dec.info()?;
+    let img = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => DynamicImage::ImageRgb8(image::RgbImage::from_raw(bw, bh, raw)?),
+        jpeg_decoder::PixelFormat::L8 => DynamicImage::ImageLuma8(image::GrayImage::from_raw(bw, bh, raw)?),
+        _ => return None,
     };
     let (pw, ph, px) = to_px(img, orient);
     Some(Decoded {
@@ -493,12 +483,12 @@ mod tests {
 
     #[test]
     fn fit_decode_shrinks_big_jpeg_in_all_orientations() {
-        for (o, small) in (1..=8u8).flat_map(|o| [(o, false), (o, true)]) {
+        for o in 1..=8u8 {
             let jpeg = quadrants(Some(o));
             let full = decode(jpeg.clone(), "q.jpg").unwrap();
-            let fit = decode_fit(jpeg, "q.jpg", || Some(if small { (480, 260) } else { (1280, 900) })).unwrap();
+            let fit = decode_fit(jpeg, "q.jpg", || Some((1280, 900))).unwrap();
             let turned = o >= 5;
-            let den = if small { 8 } else if turned { 4 } else { 2 };
+            let den = if turned { 4 } else { 2 };
             assert_eq!((fit.w, fit.h), (full.w, full.h), "orientation {o}");
             assert_eq!((fit.w, fit.h), if turned { (2000, 4000) } else { (4000, 2000) });
             assert_eq!((fit.pw, fit.ph), (fit.w / den, fit.h / den), "orientation {o}");

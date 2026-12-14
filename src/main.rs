@@ -8,7 +8,6 @@ mod decode;
 #[cfg(windows)]
 mod font;
 mod heic;
-mod jpeg_dc;
 mod metadata;
 mod orient;
 mod raw;
