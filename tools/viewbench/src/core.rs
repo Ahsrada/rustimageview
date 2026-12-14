@@ -148,6 +148,7 @@ pub fn default_targets(pages: usize) -> Vec<TargetSpec> {
         TargetSpec { name: "manga.cbt", pages },
         TargetSpec { name: "manga_png.cbz", pages },
         TargetSpec { name: "photos.zip", pages },
+        TargetSpec { name: r"raw\01.nef", pages: 6 },
     ]
 }
 

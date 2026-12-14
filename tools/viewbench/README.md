@@ -59,6 +59,7 @@ cargo test --manifest-path tools/viewbench/Cargo.toml
 - `out\heic\01_iphone.heic` (10장, 동일 그림 752×510 및 알파 스텝 샘플이 연속되지 않게 번호 정렬)
 - `out\heic48\heic_48mp.heic` (단독 폴더)
 - `out\huge\huge_12000x9000.jpg` (단독 폴더)
+- `out\raw\01.nef` … `07.*` (카메라 RAW 7장)
 - `out\manga.cbz`, `out\manga.cb7`, `out\manga.cbt`, `out\manga_png.cbz`, `out\photos.zip`
 
 ---
