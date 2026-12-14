@@ -3,7 +3,9 @@ use std::sync::Mutex;
 
 const LB: u32 = 10;
 const PAD: usize = 512;
+const OVERLAP: usize = 512;
 const CHUNK: usize = 64 << 10;
+const MAX_CHUNK: usize = 256 << 10;
 const MARKS: usize = 1024;
 
 #[derive(Clone)]
@@ -93,7 +95,7 @@ impl State {
 
 struct Scan<'a> {
     buf: &'a [u8],
-    phases: Vec<(Huff, Huff)>,
+    phases: &'a [(Huff, Huff)],
 }
 
 #[derive(Default)]
@@ -103,7 +105,7 @@ struct Run {
 }
 
 impl Scan<'_> {
-    fn run(&self, mut st: State, end: u64, limit: usize, out: &mut Run, stop: &[u64]) -> Result<(State, Option<usize>), State> {
+    fn run(&self, mut st: State, end: u64, limit: usize, out: &mut Run, stop: &[u64], save_marks: bool) -> Result<(State, Option<usize>), State> {
         let bpm = self.phases.len() as u32;
         let (mut acc, mut avail) = (0u64, 0u32);
         let mut j = 0;
@@ -115,7 +117,7 @@ impl Scan<'_> {
             if j < stop.len() && stop[j] == key {
                 return Ok((st, Some(j)));
             }
-            if out.marks.len() < MARKS {
+            if save_marks && out.marks.len() < MARKS {
                 out.marks.push(key);
             }
             let (dc, ac) = &self.phases[st.phase as usize];
@@ -182,6 +184,7 @@ impl Scan<'_> {
 struct Piece {
     start: State,
     end: Result<State, State>,
+    eof: bool,
     run: Run,
 }
 
@@ -287,36 +290,45 @@ pub fn decode_eighth(d: &[u8]) -> Option<(u32, u32, Vec<u8>, bool)> {
     }
     let bpm = phases.len();
     let total = mcux * mcuy * bpm;
-    let (buf, rst) = unstuff(&d[data_start..]);
-    let scan = Scan { buf: &buf, phases };
-    let end_bits = ((buf.len() - PAD) * 8) as u64;
+    let raw = &d[data_start..];
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
     let origin = State { bit: 0, phase: 0 };
     let seg_blocks = if ri > 0 { ri * bpm } else { usize::MAX };
     let mut pieces: Vec<Mutex<Piece>>;
     if ri > 0 {
         let segs = total.div_ceil(seg_blocks);
+        let (rst, scan_end) = find_rst(raw, threads);
         if rst.len() + 1 < segs {
             return None;
         }
-        let per = segs.div_ceil((end_bits as usize / 8).div_ceil(CHUNK).max(1));
+        let per = segs.div_ceil(raw.len().div_ceil(CHUNK).max(1));
         pieces = (0..segs.div_ceil(per))
-            .map(|_| Mutex::new(Piece { start: origin, end: Ok(origin), run: Run::default() }))
+            .map(|_| Mutex::new(Piece { start: origin, end: Ok(origin), eof: false, run: Run::default() }))
             .collect();
         let next = AtomicUsize::new(0);
         let ok = std::thread::scope(|sc| {
             let hs: Vec<_> = (0..threads)
                 .map(|_| {
-                    sc.spawn(|| loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(p) = pieces.get(i) else { return true };
-                        let mut p = p.lock().unwrap();
-                        for g in i * per..((i + 1) * per).min(segs) {
-                            let start = if g == 0 { 0 } else { rst[g - 1] as u64 * 8 };
-                            let lim = p.run.diffs.len() + seg_blocks.min(total - g * seg_blocks);
-                            p.run.marks.clear();
-                            if scan.run(State { bit: start, phase: 0 }, end_bits, lim, &mut p.run, &[]).is_err() || p.run.diffs.len() != lim {
-                                return false;
+                    let phases = &phases;
+                    let rst = &rst;
+                    let pieces = &pieces;
+                    let next = &next;
+                    sc.spawn(move || {
+                        let mut buf = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(p) = pieces.get(i) else { return true };
+                            let mut p = p.lock().unwrap();
+                            for g in i * per..((i + 1) * per).min(segs) {
+                                let seg_start = if g == 0 { 0 } else { rst[g - 1] + 2 };
+                                let seg_end = rst.get(g).copied().unwrap_or(scan_end);
+                                let (main_len, _) = unstuff_into(&raw[seg_start..seg_end], 0, seg_end - seg_start, 0, &mut buf);
+                                let end_bits = (main_len * 8) as u64;
+                                let scan = Scan { buf: &buf, phases };
+                                let lim = p.run.diffs.len() + seg_blocks.min(total - g * seg_blocks);
+                                if scan.run(origin, end_bits, lim, &mut p.run, &[], false).is_err() || p.run.diffs.len() != lim {
+                                    return false;
+                                }
                             }
                         }
                     })
@@ -328,46 +340,67 @@ pub fn decode_eighth(d: &[u8]) -> Option<(u32, u32, Vec<u8>, bool)> {
             return None;
         }
     } else {
-        let n = (end_bits as usize / 8).div_ceil(CHUNK).max(1);
+        let chunk = (raw.len() / (threads * 8)).clamp(CHUNK, MAX_CHUNK);
+        let ranges = split_raw(raw, chunk);
+        let mut n = ranges.len();
         pieces = (0..n)
-            .map(|i| {
-                let start = State { bit: (i * CHUNK * 8) as u64, phase: 0 };
-                Mutex::new(Piece { start, end: Err(start), run: Run::default() })
-            })
+            .map(|_| Mutex::new(Piece { start: origin, end: Err(origin), eof: false, run: Run::default() }))
             .collect();
-        let bound = |i: usize| if i + 1 == n { end_bits } else { (((i + 1) * CHUNK * 8) as u64).min(end_bits) };
         let mut todo: Vec<usize> = (0..n).collect();
         let mut good = 0;
+        let mut first_pass = true;
         loop {
             let next = AtomicUsize::new(0);
             std::thread::scope(|sc| {
                 for _ in 0..threads.min(todo.len()) {
-                    sc.spawn(|| loop {
-                        let Some(&i) = todo.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
-                        let mut p = pieces[i].lock().unwrap();
-                        let old = std::mem::take(&mut p.run);
-                        let mut new = Run::default();
-                        let r = scan.run(p.start, bound(i), usize::MAX, &mut new, &old.marks);
-                        p.end = match r {
-                            Ok((_, Some(at))) => {
-                                new.diffs.extend_from_slice(&old.diffs[at..]);
-                                new.marks.extend_from_slice(&old.marks[at..]);
-                                new.marks.truncate(MARKS);
-                                p.end
-                            }
-                            Ok((e, None)) => Ok(e),
-                            Err(e) => Err(e),
-                        };
-                        p.run = new;
+                    let phases = &phases;
+                    let ranges = &ranges;
+                    let pieces = &pieces;
+                    let todo = &todo;
+                    let next = &next;
+                    sc.spawn(move || {
+                        let mut buf = Vec::new();
+                        loop {
+                            let Some(&i) = todo.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                            let mut p = pieces[i].lock().unwrap();
+                            let (r0, r1) = ranges[i];
+                            let (main_len, eof) = unstuff_into(raw, r0, r1, OVERLAP, &mut buf);
+                            p.eof = eof;
+                            let end_bits = (main_len * 8) as u64;
+                            let scan = Scan { buf: &buf, phases };
+                            let old = std::mem::take(&mut p.run);
+                            let mut new = Run::default();
+                            let r = scan.run(p.start, end_bits, usize::MAX, &mut new, &old.marks, true);
+                            p.end = match r {
+                                Ok((_, Some(at))) => {
+                                    new.diffs.extend_from_slice(&old.diffs[at..]);
+                                    new.marks.extend_from_slice(&old.marks[at..]);
+                                    new.marks.truncate(MARKS);
+                                    p.end
+                                }
+                                Ok((e, None)) => Ok(State { bit: e.bit - end_bits, phase: e.phase }),
+                                Err(e) => Err(e),
+                            };
+                            p.run = new;
+                        }
                     });
                 }
             });
+            if first_pass {
+                first_pass = false;
+                if let Some(k) = pieces.iter_mut().position(|p| p.get_mut().unwrap().eof) {
+                    n = k + 1;
+                    pieces.truncate(n);
+                }
+            }
             let end_of = |p: &mut Vec<Mutex<Piece>>, i: usize| if i == 0 { Ok(origin) } else { p[i - 1].get_mut().unwrap().end };
             while good < n {
                 let Ok(ts) = end_of(&mut pieces, good) else { return None };
-                if pieces[good].get_mut().unwrap().start != ts {
+                let p = pieces[good].get_mut().unwrap();
+                if p.start != ts {
                     break;
                 }
+                p.run.marks = Vec::new();
                 good += 1;
             }
             if good == n {
@@ -385,7 +418,6 @@ pub fn decode_eighth(d: &[u8]) -> Option<(u32, u32, Vec<u8>, bool)> {
             }
         }
     }
-    drop(buf);
 
     let (bw, bh) = (w.div_ceil(8), h.div_ceil(8));
     let mut planes: Vec<(usize, Vec<u8>)> = comps.iter().map(|c| (mcux * c.h, vec![0u8; mcux * c.h * mcuy * c.v])).collect();
@@ -398,39 +430,47 @@ pub fn decode_eighth(d: &[u8]) -> Option<(u32, u32, Vec<u8>, bool)> {
             (ci, j % c.h + (j / c.h) * mcux * c.h, c.h, c.q0)
         })
         .collect();
-    let mut all = Vec::with_capacity(total);
-    for p in pieces {
-        let d = p.into_inner().unwrap().run.diffs;
-        all.extend_from_slice(&d[..d.len().min(total - all.len())]);
-    }
-    if all.len() < total {
-        return None;
-    }
     let mut pred = [0i16; 4];
     let mut left = 0;
     let mut base = vec![0usize; comps.len()];
-    for (m, mcu) in all.chunks_exact(bpm).enumerate() {
-        if m % mcux == 0 {
-            for (ci, c) in comps.iter().enumerate() {
-                base[ci] = (m / mcux) * mcux * c.h * c.v;
+    let (mut m, mut ph, mut count) = (0usize, 0usize, 0usize);
+    for p in pieces {
+        let diffs = p.into_inner().unwrap().run.diffs;
+        for d in diffs {
+            if count == total {
+                break;
             }
-        }
-        if ri > 0 {
-            if left == 0 {
-                pred = [0; 4];
-                left = ri;
+            if ph == 0 {
+                if m % mcux == 0 {
+                    for (ci, c) in comps.iter().enumerate() {
+                        base[ci] = (m / mcux) * mcux * c.h * c.v;
+                    }
+                }
+                if ri > 0 {
+                    if left == 0 {
+                        pred = [0; 4];
+                        left = ri;
+                    }
+                    left -= 1;
+                }
             }
-            left -= 1;
-        }
-        for (&d, &(ci, off, _, q0)) in mcu.iter().zip(&place) {
+            let (ci, off, _, q0) = place[ph];
             pred[ci] = pred[ci].wrapping_add(d);
             planes[ci].1[base[ci] + off] = ((pred[ci] as i32 * q0 + 1024) / 8).clamp(0, 255) as u8;
-        }
-        for (ci, c) in comps.iter().enumerate() {
-            base[ci] += c.h;
+            ph += 1;
+            count += 1;
+            if ph == bpm {
+                ph = 0;
+                m += 1;
+                for (ci, c) in comps.iter().enumerate() {
+                    base[ci] += c.h;
+                }
+            }
         }
     }
-    drop(all);
+    if count < total {
+        return None;
+    }
     if comps.len() == 1 {
         let (pw, plane) = &planes[0];
         let out = (0..bh).flat_map(|y| plane[y * pw..y * pw + bw].iter().copied()).collect();
@@ -466,40 +506,128 @@ pub fn decode_eighth(d: &[u8]) -> Option<(u32, u32, Vec<u8>, bool)> {
     Some((bw as u32, bh as u32, out, true))
 }
 
-fn unstuff(s: &[u8]) -> (Vec<u8>, Vec<u32>) {
-    let mut out = Vec::with_capacity(s.len() + PAD);
+fn split_raw(raw: &[u8], chunk: usize) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while start < raw.len() {
+        let mut end = (start + chunk).min(raw.len());
+        while end < raw.len() && raw[end - 1] == 0xFF {
+            end += 1;
+        }
+        ranges.push((start, end));
+        start = end;
+    }
+    if ranges.is_empty() {
+        ranges.push((0, 0));
+    }
+    ranges
+}
+
+fn find_rst(raw: &[u8], threads: usize) -> (Vec<usize>, usize) {
+    let chunk = raw.len().div_ceil(threads).max(CHUNK);
+    let ranges = split_raw(raw, chunk);
+    let parts: Vec<(Vec<usize>, Option<usize>)> = std::thread::scope(|sc| {
+        let hs: Vec<_> = ranges
+            .iter()
+            .map(|&(s0, s1)| {
+                sc.spawn(move || {
+                    let mut rst = Vec::new();
+                    let mut i = s0;
+                    while i < s1 {
+                        let mut j = i;
+                        while j + 8 <= s1 {
+                            let w = !u64::from_ne_bytes(raw[j..j + 8].try_into().unwrap());
+                            if w.wrapping_sub(0x0101_0101_0101_0101) & !w & 0x8080_8080_8080_8080 != 0 {
+                                break;
+                            }
+                            j += 8;
+                        }
+                        let Some(p) = raw[j..s1].iter().position(|&b| b == 0xFF) else { break };
+                        i = j + p;
+                        match raw.get(i + 1) {
+                            Some(0) => i += 2,
+                            Some(0xD0..=0xD7) => {
+                                rst.push(i);
+                                i += 2;
+                            }
+                            Some(0xFF) => i += 1,
+                            _ => return (rst, Some(i)),
+                        }
+                    }
+                    (rst, None)
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
     let mut rst = Vec::new();
-    let mut i = 0;
-    loop {
+    let mut end = raw.len();
+    for (r, eof) in parts {
+        rst.extend(r);
+        if let Some(e) = eof {
+            end = e;
+            break;
+        }
+    }
+    (rst, end)
+}
+
+fn unstuff_into(raw: &[u8], start: usize, end: usize, overlap: usize, out: &mut Vec<u8>) -> (usize, bool) {
+    out.clear();
+    let mut i = start;
+    let mut hit_eof = false;
+    while i < end {
         let mut j = i;
-        while j + 8 <= s.len() {
-            let w = !u64::from_ne_bytes(s[j..j + 8].try_into().unwrap());
+        while j + 8 <= end {
+            let w = !u64::from_ne_bytes(raw[j..j + 8].try_into().unwrap());
             if w.wrapping_sub(0x0101_0101_0101_0101) & !w & 0x8080_8080_8080_8080 != 0 {
                 break;
             }
             j += 8;
         }
-        let Some(p) = s[j..].iter().position(|&b| b == 0xFF) else {
-            out.extend_from_slice(&s[i..]);
+        let Some(p) = raw[j..end].iter().position(|&b| b == 0xFF) else {
+            out.extend_from_slice(&raw[i..end]);
+            i = end;
             break;
         };
-        out.extend_from_slice(&s[i..j + p]);
+        out.extend_from_slice(&raw[i..j + p]);
         i = j + p;
-        match s.get(i + 1) {
+        match raw.get(i + 1) {
             Some(0) => {
                 out.push(0xFF);
                 i += 2;
             }
-            Some(0xD0..=0xD7) => {
-                rst.push(out.len() as u32);
+            Some(0xD0..=0xD7) => i += 2,
+            Some(0xFF) => i += 1,
+            _ => {
+                hit_eof = true;
+                break;
+            }
+        }
+    }
+    let main_len = out.len();
+    let target = main_len + overlap;
+    while !hit_eof && out.len() < target && i < raw.len() {
+        let need = target - out.len();
+        let lim = (i + need).min(raw.len());
+        let Some(p) = raw[i..lim].iter().position(|&b| b == 0xFF) else {
+            out.extend_from_slice(&raw[i..lim]);
+            break;
+        };
+        out.extend_from_slice(&raw[i..i + p]);
+        i += p;
+        match raw.get(i + 1) {
+            Some(0) => {
+                out.push(0xFF);
                 i += 2;
             }
+            Some(0xD0..=0xD7) => i += 2,
             Some(0xFF) => i += 1,
             _ => break,
         }
     }
     out.resize(out.len() + PAD, 0);
-    (out, rst)
+    (main_len, hit_eof)
 }
 
 #[cfg(test)]
@@ -539,6 +667,10 @@ mod tests {
             assert_eq!(got.len(), want.len());
             let worst = got.iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
             assert!(worst <= tol, "{color:?} differs by {worst}");
+            let mut with_tail = jpeg.clone();
+            with_tail.extend(std::iter::repeat_n(0x42u8, 300 << 10));
+            let (tw, th, tgot, trgb) = super::decode_eighth(&with_tail).unwrap();
+            assert_eq!((tw, th, trgb, tgot), (fw, fh, rgb, got));
             for n in (0..jpeg.len()).step_by(jpeg.len() / 97) {
                 let _ = super::decode_eighth(&jpeg[..n]);
                 let mut bad = jpeg.clone();
@@ -546,5 +678,60 @@ mod tests {
                 let _ = super::decode_eighth(&bad);
             }
         }
+    }
+
+    #[test]
+    fn eighth_handles_restart_intervals() {
+        let mut d = Vec::new();
+        d.extend_from_slice(&[0xFF, 0xD8]);
+        d.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x43, 0x00]);
+        d.extend_from_slice(&[1u8; 64]);
+        d.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 8, 0, 128, 0, 128, 1, 1, 0x11, 0]);
+        d.extend_from_slice(&[0xFF, 0xDD, 0x00, 0x04, 0x00, 0x04]);
+        let mut dc_dht = vec![0xFF, 0xC4, 0x00, 0x16, 0x00, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        dc_dht.extend_from_slice(&[0, 5, 6]);
+        d.extend_from_slice(&dc_dht);
+        let mut ac_dht = vec![0xFF, 0xC4, 0x00, 0x14, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        ac_dht.push(0x00);
+        d.extend_from_slice(&ac_dht);
+        d.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 1, 1, 0x00, 0, 63, 0]);
+        let mcus = 16 * 16;
+        let ri = 4;
+        for seg in 0..(mcus / ri) {
+            if seg > 0 {
+                d.extend_from_slice(&[0xFF, 0xD0 + ((seg - 1) & 7) as u8]);
+            }
+            let mut bits = 0u64;
+            let mut nb = 0u32;
+            for k in 0..ri {
+                let (code, clen, val, vlen) = if (seg + k) & 1 == 0 { (0b01u64, 2, 0x1Fu64, 5) } else { (0b10u64, 2, 0x3Fu64, 6) };
+                bits = (bits << clen) | code;
+                nb += clen;
+                bits = (bits << vlen) | val;
+                nb += vlen;
+                bits <<= 1;
+                nb += 1;
+                while nb >= 8 {
+                    nb -= 8;
+                    let b = ((bits >> nb) & 0xFF) as u8;
+                    d.push(b);
+                    if b == 0xFF {
+                        d.push(0x00);
+                    }
+                }
+            }
+            if nb > 0 {
+                let b = (((bits << (8 - nb)) | ((1 << (8 - nb)) - 1)) & 0xFF) as u8;
+                d.push(b);
+                if b == 0xFF {
+                    d.push(0x00);
+                }
+            }
+        }
+        d.extend_from_slice(&[0xFF, 0xD9]);
+        let (w, h, want) = reference(&d);
+        let (fw, fh, got, rgb) = super::decode_eighth(&d).unwrap();
+        assert_eq!((fw, fh, rgb), (w as u32, h as u32, false));
+        assert_eq!(got, want);
     }
 }
