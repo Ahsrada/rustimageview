@@ -320,7 +320,7 @@ fn is_jxl(d: &[u8]) -> bool {
     d.starts_with(&[0xFF, 0x0A]) || d.starts_with(&[0, 0, 0, 0x0C, b'J', b'X', b'L', b' '])
 }
 
-fn jxl_strip_split(img: &jxl_oxide::JxlImage) -> Option<u32> {
+fn jxl_strip_split(img: &jxl_oxide::JxlImage) -> Option<Vec<u32>> {
     let (w, h) = (img.width(), img.height());
     if (w as u64) * (h as u64) < 4_000_000 || img.num_loaded_frames() != 1 {
         return None;
@@ -344,13 +344,16 @@ fn jxl_strip_split(img: &jxl_oxide::JxlImage) -> Option<u32> {
     if groups < 6 {
         return None;
     }
-    let raw_split = ((groups / 2) * g).saturating_sub(16);
-    let split = if matches!(ih.metadata.orientation, 3 | 4 | 7 | 8) {
-        h.checked_sub(raw_split)?
-    } else {
-        raw_split
-    };
-    (split > 0 && split < h).then_some(split)
+    let n = groups / 2;
+    let flip = matches!(ih.metadata.orientation, 3 | 4 | 7 | 8);
+    let mut cuts = vec![0];
+    for k in 1..n {
+        let raw = ((groups * k / n) * g).saturating_sub(16);
+        cuts.push(if flip { h.checked_sub(raw)? } else { raw });
+    }
+    cuts.push(h);
+    cuts.sort();
+    cuts.windows(2).all(|c| c[0] < c[1]).then_some(cuts)
 }
 
 fn decode_jxl(data: &[u8], exif: &mut Vec<String>) -> Result<Out, String> {
@@ -362,17 +365,26 @@ fn decode_jxl(data: &[u8], exif: &mut Vec<String>) -> Result<Out, String> {
             *exif = crate::metadata::from_tiff(tiff.to_vec());
         }
     }
-    if let Some(split) = jxl_strip_split(&img) {
-        img.set_image_region(jxl_oxide::CropInfo { left: 0, top: 0, width: w, height: split });
-        let top = img.render_frame(0).map_err(|e| e.to_string())?;
-        let mut px = Vec::with_capacity(w as usize * h as usize);
-        append_jxl_render(&top, &mut px);
-        drop(top);
-        img.set_image_region(jxl_oxide::CropInfo { left: 0, top: split, width: w, height: h - split });
-        let bottom = img.render_frame(0).map_err(|e| e.to_string())?;
-        drop(img);
-        append_jxl_render(&bottom, &mut px);
-        return Ok((w, h, px, "JXL".into()));
+    if let Some(cuts) = jxl_strip_split(&img) {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<jxl_oxide::Render>(0);
+        return std::thread::scope(move |sc| {
+            let out = sc.spawn(move || {
+                let mut px = Vec::with_capacity(w as usize * h as usize);
+                for strip in rx {
+                    append_jxl_render(&strip, &mut px);
+                }
+                px
+            });
+            for c in cuts.windows(2) {
+                img.set_image_region(jxl_oxide::CropInfo { left: 0, top: c[0], width: w, height: c[1] - c[0] });
+                let strip = img.render_frame(0).map_err(|e| e.to_string())?;
+                tx.send(strip).map_err(|e| e.to_string())?;
+            }
+            drop(tx);
+            drop(img);
+            let px = out.join().map_err(|_| "jxl strip conversion panicked".to_string())?;
+            Ok((w, h, px, "JXL".into()))
+        });
     }
     let render = img.render_frame(0).map_err(|e| e.to_string())?;
     drop(img);
