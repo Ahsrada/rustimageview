@@ -246,7 +246,7 @@ pub fn decode_eighth(d: &[u8]) -> Option<(u32, u32, Vec<u8>, bool)> {
                     comps[ci].ac = (s[1] & 15) as usize;
                     order.push(ci);
                 }
-                if n != comps.len() || !matches!(n, 1 | 3) || w == 0 || h == 0 {
+                if n != comps.len() || !matches!(n, 1 | 3) || w == 0 || h == 0 || (w * h) as u64 > crate::decode::MAX_PIXELS {
                     return None;
                 }
                 break (order, i + 2 + len);
@@ -282,7 +282,7 @@ pub fn decode_eighth(d: &[u8]) -> Option<(u32, u32, Vec<u8>, bool)> {
         let c = &comps[ci];
         for _ in 0..c.h * c.v {
             phase_comp.push(ci);
-            phases.push((dcs[c.dc].clone()?, acs[c.ac].clone()?));
+            phases.push((dcs.get(c.dc)?.clone()?, acs.get(c.ac)?.clone()?));
         }
     }
     let bpm = phases.len();
