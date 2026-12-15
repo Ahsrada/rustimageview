@@ -26,8 +26,8 @@ use crate::source::{self, Source};
 use crate::window::{dpi_scale, w};
 use crate::{
     CLICK_DISTANCE, Click, DOUBLE_CLICK_TIME, Job, ZOOM_SETTLE, Zoom, cancel_full_jobs, decode,
-    enqueue_full_job, fast_resize_active, fill_outside, font, neighbor_pages, next_page_uses_fit, replace_fit_jobs, win,
-    zoom_settle_tick,
+    enqueue_full_job, fast_resize_active, fill_outside, font, format_label, neighbor_pages, next_page_uses_fit,
+    replace_fit_jobs, win, zoom_settle_tick,
 };
 
 const SCALE_CACHE_MAX_PX: u64 = 16_000_000;
@@ -67,6 +67,7 @@ struct LoaderState {
 
 struct Loader {
     shared: Arc<(Mutex<LoaderState>, Condvar)>,
+    handle: Option<thread::JoinHandle<()>>,
 }
 
 impl Loader {
@@ -89,7 +90,7 @@ impl Loader {
             Condvar::new(),
         ));
         let sh = shared.clone();
-        thread::spawn(move || {
+        let handle = thread::spawn(move || {
             let mut reader = source::Reader::new(&src);
             loop {
                 let (idx, full) = {
@@ -111,7 +112,7 @@ impl Loader {
                 let read = reader.read_sized(idx);
                 {
                     let mut st = sh.0.lock().unwrap();
-                    if st.stale {
+                    if st.stale || st.stop {
                         st.inflight = None;
                         continue;
                     }
@@ -136,7 +137,7 @@ impl Loader {
                 }
             }
         });
-        Loader { shared }
+        Loader { shared, handle: Some(handle) }
     }
 
     fn request(&self, want: &[usize]) {
@@ -170,15 +171,26 @@ impl Loader {
     fn set_fit(&self, fit: bool) {
         self.shared.0.lock().unwrap().fit = fit;
     }
-}
 
-impl Drop for Loader {
-    fn drop(&mut self) {
+    fn stop(&self) {
         let (m, cv) = &*self.shared;
         let mut st = m.lock().unwrap();
         st.stop = true;
         st.queue.clear();
         cv.notify_one();
+    }
+
+    fn join(mut self) {
+        self.stop();
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+impl Drop for Loader {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -1062,14 +1074,28 @@ impl App {
 
     fn transform(&mut self, op: crate::orient::Op) {
         let Some(path) = self.active_file() else { return };
+        if let Some(l) = self.loader.take() {
+            l.join();
+        }
         match crate::orient::save(&path, op) {
             Ok(()) => self.reload_source(self.cur),
-            Err(e) => self.status = Some(format!("{}: {e}", path.display())),
+            Err(e) => {
+                self.status = Some(format!("{}: {e}", path.display()));
+                self.loader = Some(Loader::new(
+                    self.src.clone(),
+                    self.generation,
+                    self.viewport,
+                    self.decode_as_fit(),
+                    self.proxy.clone(),
+                ));
+                self.request();
+            }
         }
         self.redraw();
     }
 
     pub fn menu_state(&self) -> win::MenuState {
+        let editable = self.active_file().is_some();
         win::MenuState {
             zoom: self.zoom_anim.as_ref().map_or(self.zoom, |z| z.end_mode),
             info: self.settings.show_info,
@@ -1078,10 +1104,10 @@ impl App {
             fullscreen: self.fullscreen,
             paused: self.anim.as_ref().map(|p| p.paused),
             image: self.active_image().is_some(),
-            editable: self.active_file().is_some(),
+            editable,
             multiple: self.src.len() > 1,
             archive: self.src.kind != source::Kind::Dir,
-            rotatable: self.active_file().is_some() && self.active_image().is_some_and(|d| d.rotatable),
+            rotatable: editable && self.active_image().is_some_and(|d| d.rotatable),
         }
     }
 
@@ -1124,6 +1150,7 @@ impl App {
         self.settings.theme = p.theme.min(2);
         self.settings.open_in_new_window = p.new_window;
         self.sync_loader_fit();
+        self.settings.save();
     }
 
     fn sibling(&mut self, d: isize) {
@@ -1185,6 +1212,14 @@ impl App {
             return false;
         }
         let now = Instant::now();
+        let fast = self.sync_shown(ww, wh, now);
+        let geo = self.draw_image(ww, wh, fast);
+        self.draw_overlays(ww, wh, scale, now, geo);
+        self.dirty = false;
+        true
+    }
+
+    fn sync_shown(&mut self, ww: u32, wh: u32, now: Instant) -> bool {
         if self.zoom_anim.is_none() && self.zoom_settle.is_some_and(|t| now >= t) {
             self.zoom_settle = None;
         }
@@ -1232,6 +1267,10 @@ impl App {
         if !fast && defer_full {
             self.update_full(ww, wh, false);
         }
+        fast
+    }
+
+    fn draw_image(&mut self, ww: u32, wh: u32, fast: bool) -> Option<Geo> {
         let mut frame = std::mem::take(&mut self.scaled);
         let geo = self.current().map(|d| (d.w, d.h)).map(|(iw, ih)| self.geometry(iw, ih, ww, wh));
         self.last_geo = geo;
@@ -1320,7 +1359,10 @@ impl App {
         }
         self.scaled = frame;
         fill_outside(buf, ww as usize, drawn);
+        geo
+    }
 
+    fn draw_overlays(&mut self, ww: u32, wh: u32, scale: f32, now: Instant, geo: Option<Geo>) {
         self.text.set_size(14.0 * scale);
         let mut lines: Vec<String> = Vec::new();
         if let Some(s) = &self.status {
@@ -1335,13 +1377,7 @@ impl App {
             let loading = current.is_none();
             match current {
                 Some(Ok(d)) => {
-                    let ext =
-                        source::ext_of(&self.src.entries[self.cur.min(n - 1)].name).to_uppercase();
-                    let fmt = if d.format == ext || (d.format == "JPEG" && ext == "JPG") {
-                        d.format.clone()
-                    } else {
-                        format!("{} ({ext})", d.format)
-                    };
+                    let fmt = format_label(&d.format, &self.src.entries[self.cur.min(n - 1)].name);
                     lines.push(format!(
                         "{} × {}  ·  {:.2} MP  ·  {}  ·  {}",
                         d.w,
@@ -1388,6 +1424,7 @@ impl App {
             Some(Ok(d)) if self.settings.show_exif => d.exif.as_slice(),
             _ => &[],
         };
+        let buf = &mut self.framebuf;
         let size = (ww as usize, wh as usize);
         let margin = (10.0 * scale).round() as usize;
         let mut bottom = size.1.saturating_sub(margin);
@@ -1405,7 +1442,7 @@ impl App {
         }
         let corner = match (self.copy_pending, &self.toast) {
             (Some(t0), _) => {
-                let dots = (now.duration_since(t0).as_millis() / DOT_STEP.as_millis()) % 3 + 1;
+                let dots = (now.saturating_duration_since(t0).as_millis() / DOT_STEP.as_millis()) % 3 + 1;
                 Some((format!("이미지 복사 중{}", ".".repeat(dots as usize)), "이미지 복사 중..."))
             }
             (None, Some((t, _))) => Some((t.clone(), t.as_str())),
@@ -1416,8 +1453,6 @@ impl App {
             let bottom = size.1.saturating_sub(margin);
             draw_box(&mut self.text, buf, size, &[line], scale, width, Some(bottom), true);
         }
-        self.dirty = false;
-        true
     }
 }
 

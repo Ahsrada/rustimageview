@@ -109,29 +109,12 @@ pub fn tiff_orientation(d: &[u8], base: usize) -> Option<u16> {
 }
 
 fn jpeg_exif(d: &[u8]) -> Option<Option<(usize, usize)>> {
-    if !d.starts_with(&[0xFF, 0xD8]) {
-        return None;
-    }
-    let mut i = 2;
-    loop {
-        let (&0xFF, &m) = (d.get(i)?, d.get(i + 1)?) else { return None };
-        if m == 0xFF {
-            i += 1;
-            continue;
-        }
-        if matches!(m, 0xDA | 0xD0..=0xD9 | 0x01) {
-            return Some(None);
-        }
-        let len = u16::from_be_bytes([*d.get(i + 2)?, *d.get(i + 3)?]) as usize;
-        let end = i + 2 + len;
-        if len < 2 || end > d.len() {
-            return None;
-        }
-        if m == 0xE1 && d[i + 4..end].starts_with(b"Exif\0\0") {
-            return Some(Some((i, end)));
-        }
-        i = end;
-    }
+    use std::ops::ControlFlow;
+    crate::decode::scan_jpeg(d, |m, i, end, seg| match m {
+        0xDA | 0xD0..=0xD9 | 0x01 => ControlFlow::Break(Some(None)),
+        0xE1 if seg.starts_with(b"Exif\0\0") => ControlFlow::Break(Some(Some((i, end)))),
+        _ => ControlFlow::Continue(()),
+    })
 }
 
 enum Target {

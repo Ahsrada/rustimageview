@@ -1,4 +1,5 @@
 use std::io::Cursor;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 #[cfg(windows)]
 use std::time::Duration;
@@ -46,9 +47,9 @@ pub fn decode(data: Vec<u8>, name: &str) -> Result<Decoded, String> {
         let (out, tree) = decode_svg(&data)?;
         svg = Some(Arc::new(tree));
         out
-    } else if ext == "jxl" || is_jxl(&data) {
+    } else if is_jxl(&data) {
         decode_jxl(&data, &mut exif)?
-    } else if ext == "avif" || is_avif(&data) {
+    } else if is_avif(&data) || (ext == "avif" && data.get(4..8) == Some(b"ftyp")) {
         let out = crate::avif::decode(&data)?;
         exif = crate::metadata::from_container(&data);
         out
@@ -126,35 +127,57 @@ struct JpegHeader<'a> {
     exif: Option<&'a [u8]>,
 }
 
-fn jpeg_header(d: &[u8]) -> Option<JpegHeader<'_>> {
+pub fn scan_jpeg<'a, T>(
+    d: &'a [u8],
+    mut visit: impl FnMut(u8, usize, usize, &'a [u8]) -> ControlFlow<Option<T>>,
+) -> Option<T> {
     if !d.starts_with(&[0xFF, 0xD8]) {
         return None;
     }
-    let (mut i, mut sof, mut exif) = (2, None, None);
+    let mut i = 2;
     loop {
         while d.get(i..i + 2)? == [0xFF, 0xFF] {
             i += 1;
         }
         let (&0xFF, &m) = (d.get(i)?, d.get(i + 1)?) else { return None };
-        let len = u16::from_be_bytes([*d.get(i + 2)?, *d.get(i + 3)?]) as usize;
-        let seg = d.get(i + 4..(i + 2 + len).max(i + 4))?;
+        let (end, seg) = if matches!(m, 0xD0..=0xD9 | 0x01) {
+            (i + 2, &[][..])
+        } else {
+            let len = u16::from_be_bytes([*d.get(i + 2)?, *d.get(i + 3)?]) as usize;
+            let end = i + 2 + len;
+            if len < 2 || end > d.len() {
+                return None;
+            }
+            (end, &d[i + 4..end])
+        };
+        if let ControlFlow::Break(res) = visit(m, i, end, seg) {
+            return res;
+        }
+        i = end;
+    }
+}
+
+fn jpeg_header(d: &[u8]) -> Option<JpegHeader<'_>> {
+    let (mut sof, mut exif) = (None, None);
+    scan_jpeg(d, |m, _, _, seg| {
         match m {
             0xC0 | 0xC1 if seg.len() >= 6 && seg[0] == 8 && matches!(seg[5], 1 | 3) => {
                 let (h, w) = (u16::from_be_bytes([seg[1], seg[2]]), u16::from_be_bytes([seg[3], seg[4]]));
                 sof = Some((w as u32, h as u32, seg[5]));
             }
-            0xC0..=0xCF if !matches!(m, 0xC4 | 0xC8 | 0xCC) => return None,
+            0xC0..=0xCF if !matches!(m, 0xC4 | 0xC8 | 0xCC) => return ControlFlow::Break(None),
             0xE1 if seg.starts_with(b"Exif\0\0") => exif = Some(&seg[6..]),
             0xDA => {
-                let (w, h, n) = sof?;
-                return (len >= 2 && seg.first() == Some(&n) && w > 0 && h > 0).then_some(JpegHeader { w, h, exif });
+                let out = sof.and_then(|(w, h, n)| {
+                    (seg.first() == Some(&n) && w > 0 && h > 0).then_some(JpegHeader { w, h, exif })
+                });
+                return ControlFlow::Break(out);
             }
-            0xD0..=0xD9 | 0x01 => return None,
-            _ if len < 2 => return None,
+            0xD0..=0xD9 | 0x01 => return ControlFlow::Break(None),
             _ => {}
         }
-        i += 2 + len;
-    }
+        ControlFlow::Continue(())
+    })
 }
 
 fn decode_jpeg_scaled(data: &[u8], head: &JpegHeader, (vw, vh): (u32, u32)) -> Option<Decoded> {
@@ -225,7 +248,7 @@ fn decode_raster(data: Vec<u8>, ext: &str, exif: &mut Vec<String>) -> Result<(Ou
     if let Some(f) = fmt.filter(|f| matches!(f, ImageFormat::Gif | ImageFormat::WebP | ImageFormat::Png)) {
         if f == ImageFormat::Gif || is_animated(f, &data) {
             let data: Arc<[u8]> = data.into();
-            let mut frames = frames(f, data.clone()).map_err(|e| e.to_string())?;
+            let mut frames = frames(f, data.clone())?;
             let first = frames.next().ok_or("no frames")?.map_err(|e| e.to_string())?;
             let animated = f != ImageFormat::Gif || matches!(frames.next(), Some(Ok(_)));
             #[cfg(windows)]
@@ -271,18 +294,37 @@ fn is_animated(f: ImageFormat, data: &[u8]) -> bool {
     let c = Cursor::new(data);
     match f {
         ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(c).is_ok_and(|d| d.has_animation()),
-        ImageFormat::Png => image::codecs::png::PngDecoder::new(c).is_ok_and(|d| d.is_apng().unwrap_or(false)),
+        ImageFormat::Png => image::codecs::png::PngDecoder::with_limits(c, image::Limits::default())
+            .is_ok_and(|d| d.is_apng().unwrap_or(false)),
         _ => false,
     }
 }
 
-pub fn frames(f: ImageFormat, data: Arc<[u8]>) -> image::ImageResult<image::Frames<'static>> {
+pub fn frames(f: ImageFormat, data: Arc<[u8]>) -> Result<image::Frames<'static>, String> {
     let c = Cursor::new(data);
-    Ok(match f {
-        ImageFormat::Gif => image::codecs::gif::GifDecoder::new(c)?.into_frames(),
-        ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(c)?.into_frames(),
-        _ => image::codecs::png::PngDecoder::new(c)?.apng()?.into_frames(),
-    })
+    let limits = image::Limits::default();
+    match f {
+        ImageFormat::Gif => {
+            let mut d = image::codecs::gif::GifDecoder::new(c).map_err(|e| e.to_string())?;
+            let (w, h) = d.dimensions();
+            check_size(w, h)?;
+            d.set_limits(limits).map_err(|e| e.to_string())?;
+            Ok(d.into_frames())
+        }
+        ImageFormat::WebP => {
+            let mut d = image::codecs::webp::WebPDecoder::new(c).map_err(|e| e.to_string())?;
+            let (w, h) = d.dimensions();
+            check_size(w, h)?;
+            d.set_limits(limits).map_err(|e| e.to_string())?;
+            Ok(d.into_frames())
+        }
+        _ => {
+            let d = image::codecs::png::PngDecoder::with_limits(c, limits).map_err(|e| e.to_string())?;
+            let (w, h) = d.dimensions();
+            check_size(w, h)?;
+            Ok(d.apng().map_err(|e| e.to_string())?.into_frames())
+        }
+    }
 }
 
 pub const MAX_PIXELS: u64 = 128 * 1024 * 1024;
@@ -302,18 +344,22 @@ pub fn rgba_to_px(raw: &[u8]) -> Vec<u32> {
     raw.chunks_exact(4).map(|p| blend(p[0], p[1], p[2], p[3])).collect()
 }
 
-fn is_avif(d: &[u8]) -> bool {
-    d.len() > 12 && &d[4..8] == b"ftyp" && (&d[8..12] == b"avif" || &d[8..12] == b"avis")
-}
-
-fn is_heic(d: &[u8]) -> bool {
+fn ftyp_has_brand(d: &[u8], brands: &[&[u8; 4]]) -> bool {
     if d.len() < 16 || &d[4..8] != b"ftyp" {
         return false;
     }
     let end = (u32::from_be_bytes([d[0], d[1], d[2], d[3]]) as usize).clamp(16, d.len());
     std::iter::once(&d[8..12])
         .chain(d[16..end].chunks_exact(4))
-        .any(|b| matches!(b, b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx" | b"hevm" | b"hevs"))
+        .any(|b| brands.iter().any(|want| b == want.as_slice()))
+}
+
+fn is_avif(d: &[u8]) -> bool {
+    ftyp_has_brand(d, &[b"avif", b"avis"])
+}
+
+fn is_heic(d: &[u8]) -> bool {
+    ftyp_has_brand(d, &[b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"hevm", b"hevs"])
 }
 
 fn is_jxl(d: &[u8]) -> bool {
@@ -568,5 +614,23 @@ mod tests {
         let (dw, dh, px, fmt) = decode_jxl(SAMPLE, &mut exif).unwrap();
         assert_eq!((dw, dh, fmt.as_str()), (w, h, "JXL"));
         assert!(px == full, "strip decode differed from full render");
+    }
+
+    #[test]
+    fn gif_respects_max_pixels_and_misnamed_avif_jxl_fall_back() {
+        let gif = b"GIF89a\xff\xff\xff\xff\x80\x00\x00\x00\x00\x00\xff\xff\xff\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00;";
+        let err = decode(gif.to_vec(), "huge.gif").err().expect("oversized gif must fail");
+        assert!(err.contains("too large"), "{err}");
+
+        let mut jpeg = Vec::new();
+        image::RgbImage::from_pixel(2, 2, image::Rgb([10, 20, 30]))
+            .write_to(&mut Cursor::new(&mut jpeg), ImageFormat::Jpeg)
+            .unwrap();
+        for name in ["misnamed.avif", "misnamed.jxl"] {
+            let d = decode(jpeg.clone(), name).unwrap();
+            assert_eq!((d.w, d.h, d.format.as_str()), (2, 2, "JPEG"));
+        }
+        let mif1_avif = b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00miafavif";
+        assert!(is_avif(mif1_avif));
     }
 }

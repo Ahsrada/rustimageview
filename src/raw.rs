@@ -78,29 +78,19 @@ pub fn raf_jpeg(d: &[u8]) -> Option<(usize, usize)> {
 }
 
 fn jpeg_area(j: &[u8]) -> Option<u64> {
-    if !j.starts_with(&[0xFF, 0xD8]) {
-        return None;
-    }
-    let mut i = 2;
-    loop {
-        let (&0xFF, &m) = (j.get(i)?, j.get(i + 1)?) else { return None };
-        if m == 0xFF {
-            i += 1;
-            continue;
+    use std::ops::ControlFlow;
+    crate::decode::scan_jpeg(j, |m, _, _, seg| match m {
+        0xC0..=0xC2 => {
+            let out = (seg.len() >= 5).then(|| {
+                let (h, w) = (u16::from_be_bytes([seg[1], seg[2]]), u16::from_be_bytes([seg[3], seg[4]]));
+                (seg[0] == 8 && w > 0 && h > 0).then_some(w as u64 * h as u64)
+            }).flatten();
+            ControlFlow::Break(out)
         }
-        let len = u16::from_be_bytes([*j.get(i + 2)?, *j.get(i + 3)?]) as usize;
-        match m {
-            0xC0..=0xC2 => {
-                let s = j.get(i + 4..i + 9)?;
-                let (h, w) = (u16::from_be_bytes([s[1], s[2]]), u16::from_be_bytes([s[3], s[4]]));
-                return (s[0] == 8 && w > 0 && h > 0).then_some(w as u64 * h as u64);
-            }
-            0xC3..=0xCF if !matches!(m, 0xC4 | 0xC8 | 0xCC) => return None,
-            0xD0..=0xDA | 0x01 => return None,
-            _ if len < 2 => return None,
-            _ => i += 2 + len,
-        }
-    }
+        0xC3..=0xCF if !matches!(m, 0xC4 | 0xC8 | 0xCC) => ControlFlow::Break(None),
+        0xD0..=0xDA | 0x01 => ControlFlow::Break(None),
+        _ => ControlFlow::Continue(()),
+    })
 }
 
 fn tiff_jpegs(d: &[u8]) -> (Vec<(usize, usize)>, bool) {
@@ -128,7 +118,9 @@ fn tiff_jpegs(d: &[u8]) -> (Vec<(usize, usize)>, bool) {
                 Some(0x014A) if count == 1 => todo.extend(t.value(e).map(|v| v as usize)),
                 Some(0x014A) => {
                     let at = t.u32(e + 8).unwrap_or(0) as usize;
-                    todo.extend((0..count.min(16)).filter_map(|i| t.u32(at + i * 4)).map(|v| v as usize));
+                    let n = count.min(16);
+                    whole &= at.checked_add(n * 4).is_some_and(|end| end <= d.len());
+                    todo.extend((0..n).filter_map(|i| t.u32(at + i * 4)).map(|v| v as usize));
                 }
                 _ => {}
             }
@@ -265,6 +257,12 @@ mod tests {
         std::fs::write(dir.join("b.nef"), &cut).unwrap();
         assert!(preview_within(&raw[..preview_end]));
         assert!(!preview_within(&cut[..HEAD as usize]));
+
+        let mut far_sub = synthetic_nef();
+        let sub_tag = far_sub.windows(8).position(|w| w == [0x4A, 0x01, 4, 0, 1, 0, 0, 0]).unwrap();
+        far_sub[sub_tag + 4..sub_tag + 8].copy_from_slice(&2u32.to_le_bytes());
+        far_sub[sub_tag + 8..sub_tag + 12].copy_from_slice(&(HEAD as u32 + 64).to_le_bytes());
+        assert!(!preview_within(&far_sub));
         let (src, _) = crate::source::Source::open(&dir.join("a.nef")).unwrap();
         let mut reader = crate::source::Reader::new(&src);
         let (head, size) = reader.read_sized(0).unwrap();

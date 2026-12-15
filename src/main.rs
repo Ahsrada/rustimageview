@@ -145,6 +145,15 @@ fn next_page_uses_fit(zoom: Zoom, reset_zoom_on_navigation: bool) -> bool {
     reset_zoom_on_navigation || zoom == Zoom::Fit
 }
 
+fn format_label(format: &str, name: &str) -> String {
+    let ext = source::ext_of(name).to_uppercase();
+    if ext.is_empty() || format == ext || (format == "JPEG" && ext == "JPG") || format.starts_with("RAW ") {
+        format.to_string()
+    } else {
+        format!("{format} ({ext})")
+    }
+}
+
 #[cfg(not(windows))]
 fn main() {
     eprintln!("rustimgview는 Windows 전용입니다.");
@@ -162,8 +171,8 @@ mod tests {
 
     use super::{
         CLICK_DISTANCE, Click, DOUBLE_CLICK_TIME, Instant, WheelBatch, ZOOM_SETTLE, Zoom,
-        cancel_full_jobs, enqueue_full_job, fast_resize_active, fill_outside, neighbor_pages, next_page_uses_fit,
-        replace_fit_jobs, should_skip_repeat_key, zoom_settle_tick,
+        cancel_full_jobs, enqueue_full_job, fast_resize_active, fill_outside, format_label, neighbor_pages,
+        next_page_uses_fit, replace_fit_jobs, should_skip_repeat_key, zoom_settle_tick,
     };
 
     #[test]
@@ -269,6 +278,14 @@ mod tests {
         assert!(nearby.follows(first, CLICK_DISTANCE));
         assert!(!Click { pos: (25.0, 30.0), ..nearby }.follows(first, CLICK_DISTANCE));
         assert!(!Click { at: nearby.at + DOUBLE_CLICK_TIME, ..nearby }.follows(first, CLICK_DISTANCE));
+    }
+
+    #[test]
+    fn format_label_avoids_duplicate_raw_and_empty_ext() {
+        assert_eq!(format_label("RAW CR3", "IMG_0001.CR3"), "RAW CR3");
+        assert_eq!(format_label("JPEG", "photo.jpg"), "JPEG");
+        assert_eq!(format_label("JPEG", "photo"), "JPEG");
+        assert_eq!(format_label("JPEG", "misnamed.png"), "JPEG (PNG)");
     }
 
     #[test]

@@ -88,8 +88,9 @@ pub struct Source {
 
 impl Source {
     pub fn open(path: &Path) -> io::Result<(Source, usize)> {
+        let meta = fs::metadata(path)?;
         let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        if path.is_dir() {
+        if meta.is_dir() {
             let entries = list_dir(&path, is_image)?;
             if entries.is_empty() {
                 if let Some(first) = list_dir(&path, is_archive)?.first() {
@@ -392,20 +393,30 @@ impl<'a> Reader<'a> {
             let c = self.sz_cursor.as_mut().unwrap();
             while let Ok((fi, data)) = c.rx.recv() {
                 c.last = fi;
-                if fi == e.index {
-                    return data;
-                }
-                if let (Ok(d), Some(&p)) = (data, self.sz_pos.get(&fi)) {
-                    let used: usize = self.sz_cache.values().map(Vec::len).sum();
-                    if p > idx && p <= idx + SZ_AHEAD && used + d.len() <= SZ_CACHE_MAX {
-                        self.sz_cache.insert(p, d);
+                match data {
+                    Ok(d) if fi == e.index => return Ok(d),
+                    Err(err) if fi <= e.index => {
+                        self.sz_cursor = None;
+                        return Err(err);
                     }
+                    Ok(d) => {
+                        if let Some(&p) = self.sz_pos.get(&fi) {
+                            let used: usize = self.sz_cache.values().map(Vec::len).sum();
+                            if p > idx && p <= idx + SZ_AHEAD && used + d.len() <= SZ_CACHE_MAX {
+                                self.sz_cache.insert(p, d);
+                            }
+                        }
+                    }
+                    Err(_) => {}
                 }
                 if fi > e.index {
                     break;
                 }
             }
             self.sz_cursor = None;
+            if !reuse {
+                break;
+            }
         }
         Err(io::Error::new(io::ErrorKind::NotFound, "entry not found"))
     }
@@ -612,5 +623,20 @@ mod tests {
         let mut v = vec!["ch10/1.jpg", "ch2/1.jpg", "cover.jpg", "ch1/2.jpg", "ch1/10.jpg", "ch1 extra/1.jpg"];
         v.sort_by(|a, b| path_cmp(a, b));
         assert_eq!(v, ["cover.jpg", "ch1/2.jpg", "ch1/10.jpg", "ch1 extra/1.jpg", "ch2/1.jpg", "ch10/1.jpg"]);
+    }
+
+    #[test]
+    fn open_rejects_missing_file_and_7z_surfaces_block_error() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        assert!(Source::open(&fixtures.join("does-not-exist.jpg")).is_err());
+
+        let mut broken = fs::read(fixtures.join("rev.7z")).unwrap();
+        broken[33] ^= 0xFF;
+        with_archive("broken.7z", &broken, |path| {
+            let (src, _) = Source::open(path).unwrap();
+            assert!(src.len() >= 2);
+            let err = Reader::new(&src).read(0).unwrap_err();
+            assert_ne!(err.kind(), io::ErrorKind::NotFound, "real 7z error was swallowed: {err}");
+        });
     }
 }

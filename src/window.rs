@@ -337,12 +337,14 @@ fn lparam_eq_wide(lparam: LPARAM, expected: &str) -> bool {
     let ptr = lparam as *const u16;
     // SAFETY: WM_SETTINGCHANGE의 non-null lParam은 NUL 종료 UTF-16 문자열 포인터
     unsafe {
-        for (i, ch) in expected.encode_utf16().enumerate() {
-            if *ptr.add(i) != ch {
+        let mut n = 0;
+        for ch in expected.encode_utf16() {
+            if *ptr.add(n) != ch {
                 return false;
             }
+            n += 1;
         }
-        *ptr.add(expected.len()) == 0
+        *ptr.add(n) == 0
     }
 }
 
@@ -462,6 +464,31 @@ fn taskbar_mark_fullscreen(state: &WinState, hwnd: HWND, fullscreen: bool) {
     }
 }
 
+fn enter_fullscreen_window(hwnd: HWND, state: &WinState, r: RECT, activate: bool) {
+    let frame_flags = SWP_NOZORDER
+        | SWP_NOMOVE
+        | SWP_NOSIZE
+        | SWP_FRAMECHANGED
+        | if activate { 0 } else { SWP_NOACTIVATE };
+    // SAFETY: 스타일에서 창 프레임을 빼고 SWP_FRAMECHANGED로 커널에 커밋
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_OVERLAPPEDWINDOW as isize));
+        SetWindowPos(hwnd, 0, 0, 0, 0, 0, frame_flags);
+    }
+    taskbar_mark_fullscreen(state, hwnd, true);
+    state.suppress_size_present.set(false);
+    let (after, pos_flags) = if activate {
+        (0, SWP_NOZORDER)
+    } else {
+        (HWND_TOP, SWP_NOOWNERZORDER | SWP_NOACTIVATE)
+    };
+    // SAFETY: 스타일 커밋 및 셸 알림 후 모니터 사각형으로 이동/리사이즈
+    unsafe {
+        SetWindowPos(hwnd, after, r.left, r.top, r.right - r.left, r.bottom - r.top, pos_flags);
+    }
+}
+
 fn toggle_fullscreen(hwnd: HWND, state: &WinState) {
     let entering = state.app.try_borrow().is_ok_and(|a| !a.fullscreen);
 
@@ -484,26 +511,7 @@ fn toggle_fullscreen(hwnd: HWND, state: &WinState) {
         }
         let curtain = CurtainGuard::show(state, r, tw, th);
         state.suppress_size_present.set(true);
-        // SAFETY: 스타일에서 창 프레임을 빼고 SWP_FRAMECHANGED로 커널에 커밋
-        unsafe {
-            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-            SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_OVERLAPPEDWINDOW as isize));
-            SetWindowPos(
-                hwnd,
-                0,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
-            );
-        }
-        taskbar_mark_fullscreen(state, hwnd, true);
-        state.suppress_size_present.set(false);
-        // SAFETY: 스타일 커밋 및 셸 알림 후 모니터 사각형으로 이동/리사이즈
-        unsafe {
-            SetWindowPos(hwnd, 0, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER);
-        }
+        enter_fullscreen_window(hwnd, state, r, true);
         drop(curtain);
     } else {
         let curtain = monitor_rect(hwnd).and_then(|r| {
@@ -1279,33 +1287,7 @@ pub fn run() {
             app.fullscreen = true;
         }
         if let Some(r) = monitor_rect(hwnd) {
-            // SAFETY: 숨김 상태에서 borderless 스타일 적용 후 SWP_FRAMECHANGED 커밋
-            unsafe {
-                let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-                SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_OVERLAPPEDWINDOW as isize));
-                SetWindowPos(
-                    hwnd,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE,
-                );
-            }
-            taskbar_mark_fullscreen(&state, hwnd, true);
-            // SAFETY: 숨김 상태에서 모니터 사각형 적용
-            unsafe {
-                SetWindowPos(
-                    hwnd,
-                    HWND_TOP,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOOWNERZORDER | SWP_NOACTIVATE,
-                );
-            }
+            enter_fullscreen_window(hwnd, &state, r, false);
         }
     }
 

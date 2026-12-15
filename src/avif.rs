@@ -205,7 +205,10 @@ fn to_rgb(c: &Pic, alpha: Option<&Pic>, premul: bool, threads: usize) -> Vec<u32
     }
     let amax = alpha.map(|a| ((1u32 << a.0.p.bpc) - 1) as f32).unwrap_or(1.0);
     let afull = alpha
-        .and_then(|a| a.0.seq_hdr.map(|s| unsafe { s.as_ref().color_range != 0 }))
+        .and_then(|a| {
+            // SAFETY: seq_hdr는 alpha picture가 살아있는 동안 유효
+            a.0.seq_hdr.map(|s| unsafe { s.as_ref().color_range != 0 })
+        })
         .unwrap_or(true);
 
     let mut out = Vec::with_capacity(w * h);
@@ -300,4 +303,46 @@ fn rgb420<P: Copy + Into<f32> + Sync>(
         render(0, &mut output);
     }
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const QUAD_420: &[u8] = include_bytes!("../tests/fixtures/quad-420.avif");
+    const ALPHA_STEPS: &[u8] = include_bytes!("../tests/fixtures/alpha-steps.avif");
+
+    #[test]
+    fn decodes_420_fast_path_and_matches_single_thread() {
+        let avif = avif_parse::read_avif(&mut Cursor::new(QUAD_420)).unwrap();
+        let pic = Pic::decode(&avif.primary_item, 2).unwrap();
+        assert_eq!((pic.w(), pic.h()), (1024, 1024));
+        let single = to_rgb(&pic, None, false, 1);
+        let multi = to_rgb(&pic, None, false, 2);
+        assert_eq!(single, multi);
+
+        let (w, h, px, fmt) = decode(QUAD_420).unwrap();
+        assert_eq!((w, h, fmt.as_str()), (1024, 1024, "AVIF"));
+        assert_eq!(px, multi);
+
+        let expected = [(256, 256, [220u8, 30, 30]), (768, 256, [30, 200, 40]), (256, 768, [40, 60, 210]), (768, 768, [230, 220, 50])];
+        for (x, y, want) in expected {
+            let p = px[y * 1024 + x];
+            let got = [((p >> 16) & 0xFF) as u8, ((p >> 8) & 0xFF) as u8, (p & 0xFF) as u8];
+            assert!(got.iter().zip(&want).all(|(a, b)| a.abs_diff(*b) <= 15), "at ({x},{y}): {got:?} vs {want:?}");
+        }
+    }
+
+    #[test]
+    fn decodes_alpha_and_rejects_truncated_avif() {
+        let (w, h, px, fmt) = decode(ALPHA_STEPS).unwrap();
+        assert_eq!((w, h, fmt.as_str()), (16, 16, "AVIF"));
+        assert_eq!(px[2 * 16 + 2], BG);
+        let mid = px[2 * 16 + 12];
+        assert_ne!(mid, BG);
+        assert!(((mid >> 16) & 0xFF) > 80 && ((mid >> 16) & 0xFF) < 150);
+        let solid = px[12 * 16 + 8];
+        assert!(((solid >> 8) & 0xFF) > 170);
+        assert!(decode(&ALPHA_STEPS[..16]).is_err());
+    }
 }
